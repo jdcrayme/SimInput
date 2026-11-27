@@ -2,7 +2,8 @@
 // and mounts its content.
 
 #include "Misc/AutomationTest.h"
-#include "UObject/SoftObjectPath.h"
+#include "UObject/Class.h"
+#include "UObject/Package.h"
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAutomation_Smoke, "SimInput.Smoke",
@@ -10,11 +11,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAutomation_Smoke, "SimInput.Smoke",
 
 bool FAutomation_Smoke::RunTest(const FString& Parameters)
 {
-		FSoftObjectPath MenuButton(TEXT("/SimInput/UI/WBP_StandardButton.WBP_StandardButton_C"));
-		UClass* Loaded = MenuButton.ResolveClass();
-		if (!Loaded)
-		{
-			AddError(FString::Printf(TEXT("Failed to resolve %s"), *MenuButton.ToString()));
-		}
+	UClass* Loaded = StaticLoadClass(UObject::StaticClass(), nullptr,
+		TEXT("/SimInput/UI/WBP_StandardButton.WBP_StandardButton_C"));
+	if (!Loaded)
+	{
+		AddError(TEXT("Failed to resolve /SimInput/UI/WBP_StandardButton"));
+	}
 	return true;
 }

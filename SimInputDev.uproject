@@ -16,15 +16,7 @@
 			"Enabled": true
 		},
 		{
-			"Name": "SimInput",
-			"Enabled": true
-		},
-		{
 			"Name": "EnhancedInput",
-			"Enabled": true
-		},
-		{
-			"Name": "UMG",
 			"Enabled": true
 		}
 	]
