@@ -1,0 +1,23 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "EnhancedInputSubsystems.h"
+#include "CustomInputSubsystem.generated.h"
+
+UCLASS()
+class UCustomInputSubsystem : public UEnhancedInputLocalPlayerSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Custom Input")
+    void GetPlayerMappableActionMappingsAndCategories(TArray<FPlayerKeyMapping>& OutActionKeyMappings);
+
+    UFUNCTION(BlueprintCallable, Category = "Custom Input")
+    void GetAllIMCAssets(TArray<UInputMappingContext*>& OutIMCs, TArray<FString>& OutModuleNames);
+
+    UFUNCTION(BlueprintCallable, Category = "Custom Input")
+    void RegisterUserSettings();
+
+private:
+};

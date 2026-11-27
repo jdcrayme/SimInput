@@ -1,0 +1,31 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "Dev repo for the SimInput plugin: Enhanced Input extensions (custom\ninput subsystem, advanced key selector, user settings, remapping UI).\nRenamed from EnhancedInputTools during the 2025-11 repo split.",
+	"Modules": [
+		{
+			"Name": "SimInputDev",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "SimInput",
+			"Enabled": true
+		},
+		{
+			"Name": "SimInput",
+			"Enabled": true
+		},
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "UMG",
+			"Enabled": true
+		}
+	]
+}
