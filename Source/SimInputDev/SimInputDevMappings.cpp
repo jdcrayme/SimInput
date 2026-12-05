@@ -4,6 +4,7 @@
 #include "EnhancedActionKeyMapping.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
+#include "InputModifiers.h"
 #include "PlayerMappableKeySettings.h"
 #include "UObject/Package.h"
 
@@ -73,6 +74,42 @@ UInputMappingContext* FSimInputDevMappings::CreateHarnessContext(UPackage* Packa
 	AddAxis2DMapping(Context, Look, TEXT("LookX"), TEXT("Look X"), EKeys::Gamepad_RightX);
 	AddAxis2DMapping(Context, Look, TEXT("LookY"), TEXT("Look Y"), EKeys::Gamepad_RightY);
 	return Context;
+}
+
+FSimInputDevControlActions FSimInputDevMappings::CreateControlHelperContext(UPackage* Package)
+{
+	FSimInputDevControlActions Actions;
+	Actions.Context = FindObject<UInputMappingContext>(Package, TEXT("IMC_ControlHelpers"));
+	if (!Actions.Context)
+	{
+		Actions.Context = CreateContext(Package, TEXT("IMC_ControlHelpers"));
+
+		auto MapAxis = [Actions](FName ActionName, FKey PositiveKey, FKey NegativeKey)
+		{
+			UInputAction* Action = CreateAction(Actions.Context, ActionName, EInputActionValueType::Axis1D);
+			Actions.Context->MapKey(Action, PositiveKey);
+			FEnhancedActionKeyMapping& Negative = Actions.Context->MapKey(Action, NegativeKey);
+			Negative.Modifiers.Add(NewObject<UInputModifierNegate>(Actions.Context));
+			return Action;
+		};
+
+		Actions.Axis = MapAxis(TEXT("ControlAxis"), EKeys::I, EKeys::K);
+		Actions.Slew = MapAxis(TEXT("ControlSlew"), EKeys::U, EKeys::J);
+		Actions.Press = AddBooleanMapping(Actions.Context, TEXT("ControlPress"), TEXT("Control Press"), EKeys::P);
+		Actions.Toggle = AddBooleanMapping(Actions.Context, TEXT("ControlToggle"), TEXT("Control Toggle"), EKeys::T);
+		Actions.DetentAxis = MapAxis(TEXT("DetentAxis"), EKeys::V, EKeys::B);
+		Actions.DetentStep = MapAxis(TEXT("DetentStep"), EKeys::F, EKeys::G);
+		NotifyAssetRegistry(Actions.Context);
+		return Actions;
+	}
+
+	Actions.Axis = FindObject<UInputAction>(Actions.Context, TEXT("ControlAxis"));
+	Actions.Slew = FindObject<UInputAction>(Actions.Context, TEXT("ControlSlew"));
+	Actions.Press = FindObject<UInputAction>(Actions.Context, TEXT("ControlPress"));
+	Actions.Toggle = FindObject<UInputAction>(Actions.Context, TEXT("ControlToggle"));
+	Actions.DetentAxis = FindObject<UInputAction>(Actions.Context, TEXT("DetentAxis"));
+	Actions.DetentStep = FindObject<UInputAction>(Actions.Context, TEXT("DetentStep"));
+	return Actions;
 }
 
 void FSimInputDevMappings::NotifyAssetRegistry(UObject* Asset)

@@ -20,4 +20,5 @@ public:
 private:
 	void EnsureStage();
 	void ShowHarness(APlayerController* PlayerController);
+	void SetupControlDemo(APlayerController* PlayerController);
 };

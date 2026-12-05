@@ -2,8 +2,8 @@
 
 Enhanced Input extensions for Unreal Engine 5: an auto-discovering local-player
 input subsystem, a key-selector widget that can also capture **gamepad analog
-inputs** (sticks/triggers), a user-settings base class, and a ready-made key
-remapping UI.
+inputs** (sticks/triggers), a user-settings base class, a ready-made key
+remapping UI, and reusable control binders (axis plus slew, press, toggle, detents).
 
 The dev host project targets **UE 5.8**. This repository is the development host
 for the plugin; consumer projects only sync in [`Plugins/SimInput/`](Plugins/SimInput/)
@@ -54,6 +54,37 @@ contexts in addition to the ones the subsystem auto-discovers.
 - `WBP_StandardButton` — styled button base used by the menu.
 - `BPFL_InputFunctions` — Blueprint function library glue.
 - `BP_InputRemap` — `InputModifier` Blueprint for remap behavior.
+
+### Control helpers
+
+Plain Enhanced Input binders. They do not know about aircraft or JSBSim.
+`Connect` takes an `UEnhancedInputComponent` and a callback. SimAircraft keeps
+thin `*ToJSBSimProperty` structs that write the callback value into a named
+JSBSim property.
+
+| Struct | Behavior |
+| --- | --- |
+| `FDualInputControlAxis` | An analog axis sets the value. A held signed action slews it across `MinValue`..`MaxValue` in `FullChangeDurationSec`. |
+| `FPressInputControlAction` | `true` when the action starts, `false` when it completes. |
+| `FToggleInputControlAction` | Fires once per press. Holding does not repeat; releasing arms the next press. |
+| `FDualInputControlAxisWithDetents` | Axis input writes through. A signed action steps to the next detent and rearms on complete. |
+
+```cpp
+#include "Controls/DualInputControlAxis.h"
+
+FDualInputControlAxis Throttle(ThrottleAxis, ThrottleSlew, 0.f, 1.f, 3.f);
+Throttle.Connect(EnhancedInputComponent, [this](float Value)
+{
+    SetThrottle(Value);
+});
+```
+
+`Connect` is C++ only (`TFunction`). The structs are `BlueprintType`, so their
+ranges, detents, and action references can be edited on a component.
+
+Saved assets that embedded `FDualInputControlAxis`, `FPressInputControlAction`,
+or `FToggleInputControlAction` from SimAircraft redirect to these types. See
+[`Config/DefaultSimInput.ini`](Plugins/SimInput/Config/DefaultSimInput.ini).
 
 ## Layout
 
@@ -122,6 +153,10 @@ contexts in addition to the ones the subsystem auto-discovers.
 | `UAdvancedInputKeySelector` | `bAllowModifierKeys`, `bAllowGamepadKeys` | Chord and gamepad filtering (buttons only — see limitations). |
 | `IInputUserPawnInterface` | `GetInputMappingContexts` / `GetInputMappingContextsPure` | Let a pawn advertise its mapping contexts. |
 | `USimInputUserSettings` | `DefaultContexts`, `RegisterDefaultContexts()` | Fixed set of contexts registered in addition to auto-discovery. Null entries are skipped. |
+| `FDualInputControlAxis` | `Connect` / `Disconnect` | Axis sets the value; a held action slews it. Callback is `void(float)`. |
+| `FPressInputControlAction` | `Connect` / `Disconnect` | Press and release. Callback is `void(bool)`. |
+| `FToggleInputControlAction` | `Connect` / `Disconnect` | One callback per press. |
+| `FDualInputControlAxisWithDetents` | `Connect` / `Disconnect` | Axis writes through; the action steps `Detents`. |
 
 ## Building the dev host
 
@@ -148,12 +183,21 @@ editor and letting it compile also works.
 
 `SimInput.Smoke` loads the plugin widgets and Blueprint assets. The other
 `SimInput.*` tests cover mapping-context discovery, user settings, the pawn
-interface, key capture (keyboard, chord, mouse, gamepad, analog), and a
-profile save/load round trip.
+interface, key capture (keyboard, chord, mouse, gamepad, analog), a
+profile save/load round trip, and the control helpers (axis clamp, slew, press,
+toggle, and detent steps).
 
 Press Play in the editor to open the dev remap harness on the Entry map. It
 lists capture rows for each input kind, apply rows for Jump, Throttle, and
-Look, and the shipped `WBP_InputRemappingMenu`.
+Look, live control-helper values, and the shipped `WBP_InputRemappingMenu`.
+The helper rows read keys that are not used by the default pawn:
+
+| Row | Keys |
+| --- | --- |
+| Dual axis | `I` / `K` set the value. Hold `U` / `J` to slew across -1..1 in 2 seconds. |
+| Press | Hold `P`. |
+| Toggle | Tap `T`. |
+| Detents | `V` sets 1 and `B` sets 0. `F` / `G` step through 0, 0.25, 0.5, 0.75, 1. |
 
 ## Known limitations
 

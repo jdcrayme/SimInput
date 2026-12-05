@@ -16,6 +16,7 @@
 #include "Framework/Commands/InputChord.h"
 #include "InputMappingContext.h"
 #include "Kismet/GameplayStatics.h"
+#include "SimInputDevControlDemo.h"
 #include "SimInputUserSettings.h"
 #include "UObject/UnrealType.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
@@ -92,6 +93,12 @@ void USimInputDevRemapWidget::NativeOnInitialized()
 	RefreshAppliedValue(TEXT("LookX"), LookXValue);
 	RefreshAppliedValue(TEXT("LookY"), LookYValue);
 
+	AddSectionTitle(Grid, Row, TEXT("Control helpers"));
+	AddReadoutRow(Grid, Row, TEXT("Dual axis"), TEXT("I/K set, hold U/J to slew"), DualValue);
+	AddReadoutRow(Grid, Row, TEXT("Press"), TEXT("Hold P"), PressValue);
+	AddReadoutRow(Grid, Row, TEXT("Toggle"), TEXT("Tap T"), ToggleValue);
+	AddReadoutRow(Grid, Row, TEXT("Detents"), TEXT("V = 1, B = 0, F/G step"), DetentValue);
+
 	auto AddButton = [this, Root](const FString& Label, FName Name, UButton*& OutButton)
 	{
 		OutButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
@@ -147,6 +154,39 @@ void USimInputDevRemapWidget::NativeOnInitialized()
 	}
 }
 
+void USimInputDevRemapWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	const APawn* Pawn = GetOwningPlayerPawn();
+	const USimInputDevControlDemo* Demo = Pawn ? Pawn->FindComponentByClass<USimInputDevControlDemo>() : nullptr;
+	if (!Demo)
+	{
+		if (DualValue)
+		{
+			DualValue->SetText(FText::FromString(TEXT("(not bound)")));
+		}
+		return;
+	}
+
+	if (DualValue)
+	{
+		DualValue->SetText(FText::AsNumber(Demo->GetDualAxisValue()));
+	}
+	if (PressValue)
+	{
+		PressValue->SetText(FText::FromString(Demo->IsPressed() ? TEXT("down") : TEXT("up")));
+	}
+	if (ToggleValue)
+	{
+		ToggleValue->SetText(FText::FromString(Demo->IsToggled() ? TEXT("on") : TEXT("off")));
+	}
+	if (DetentValue)
+	{
+		DetentValue->SetText(FText::AsNumber(Demo->GetDetentValue()));
+	}
+}
+
 void USimInputDevRemapWidget::AddColumnHeaders(UGridPanel* Grid, int32& Row)
 {
 	const FLinearColor HeaderColor(0.75f, 0.78f, 0.82f, 1.f);
@@ -169,6 +209,23 @@ void USimInputDevRemapWidget::AddSectionTitle(UGridPanel* Grid, int32& Row, cons
 	Header->SetText(FText::FromString(Title));
 	Header->SetColorAndOpacity(FSlateColor(FLinearColor(0.9f, 0.9f, 0.9f, 1.f)));
 	PlaceInGrid(Grid, Header, Row, 0, 3);
+	++Row;
+}
+
+void USimInputDevRemapWidget::AddReadoutRow(UGridPanel* Grid, int32& Row, const FString& Label, const FString& Hint, TObjectPtr<UTextBlock>& OutValue)
+{
+	UTextBlock* Name = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+	Name->SetText(FText::FromString(Label));
+	PlaceInGrid(Grid, Name, Row, 0);
+
+	UTextBlock* HintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+	HintText->SetText(FText::FromString(Hint));
+	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.7f, 0.73f, 0.76f, 1.f)));
+	PlaceInGrid(Grid, HintText, Row, 1);
+
+	OutValue = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+	OutValue->SetText(FText::FromString(TEXT("0")));
+	PlaceInGrid(Grid, OutValue, Row, 2);
 	++Row;
 }
 

@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "1.0",
 	"FriendlyName": "SimInput",
-	"Description": "Sim input toolkit: Enhanced Input extensions (custom input subsystem, advanced key selector, user settings, remapping UI).",
+	"Description": "Sim input toolkit: Enhanced Input extensions (custom input subsystem, advanced key selector, user settings, remapping UI) and reusable control binders (axis plus slew, press, toggle, detents).",
 	"Category": "Input",
 	"CreatedBy": "Joshua Craymer",
 	"CreatedByURL": "https://github.com/jdcrayme",

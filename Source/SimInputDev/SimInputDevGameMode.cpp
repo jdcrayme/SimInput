@@ -7,10 +7,12 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "EnhancedInputComponent.h"
 #include "GameFramework/DefaultPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerStart.h"
 #include "InputMappingContext.h"
+#include "SimInputDevControlDemo.h"
 #include "SimInputDevMappings.h"
 #include "SimInputDevRemapWidget.h"
 #include "SimInputUserSettings.h"
@@ -32,6 +34,7 @@ void ASimInputDevGameMode::PostLogin(APlayerController* NewPlayer)
 	// The pawn is spawned at the end of Super::PostLogin, so the start and floor have to exist first.
 	EnsureStage();
 	Super::PostLogin(NewPlayer);
+	SetupControlDemo(NewPlayer);
 	ShowHarness(NewPlayer);
 }
 
@@ -122,4 +125,44 @@ void ASimInputDevGameMode::ShowHarness(APlayerController* PlayerController)
 	FInputModeGameAndUI InputMode;
 	InputMode.SetHideCursorDuringCapture(false);
 	PlayerController->SetInputMode(InputMode);
+}
+
+void ASimInputDevGameMode::SetupControlDemo(APlayerController* PlayerController)
+{
+	if (!PlayerController)
+	{
+		return;
+	}
+
+	APawn* Pawn = PlayerController->GetPawn();
+	UEnhancedInputComponent* Input = Pawn ? Cast<UEnhancedInputComponent>(Pawn->InputComponent) : nullptr;
+	ULocalPlayer* LocalPlayer = PlayerController->GetLocalPlayer();
+	UCustomInputSubsystem* Subsystem = LocalPlayer ? LocalPlayer->GetSubsystem<UCustomInputSubsystem>() : nullptr;
+	if (!Pawn || !Input || !Subsystem)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("SimInput control demo: pawn is missing an Enhanced Input component."));
+		return;
+	}
+
+	UPackage* Package = CreatePackage(TEXT("/Game/SimInputDevHarness/IMC_ControlHelpers"));
+	Package->ClearFlags(RF_Transient);
+	Package->SetDirtyFlag(false);
+	const FSimInputDevControlActions Actions = FSimInputDevMappings::CreateControlHelperContext(Package);
+	Package->SetDirtyFlag(false);
+	if (!Actions.Context || !Actions.Axis || !Actions.Slew || !Actions.Press || !Actions.Toggle || !Actions.DetentAxis || !Actions.DetentStep)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("SimInput control demo: failed to build IMC_ControlHelpers."));
+		return;
+	}
+
+	Subsystem->RemoveMappingContext(Actions.Context);
+	Subsystem->AddMappingContext(Actions.Context, 0);
+
+	USimInputDevControlDemo* Demo = Pawn->FindComponentByClass<USimInputDevControlDemo>();
+	if (!Demo)
+	{
+		Demo = NewObject<USimInputDevControlDemo>(Pawn, TEXT("ControlDemo"));
+		Demo->RegisterComponent();
+	}
+	Demo->Bind(Input, Actions);
 }

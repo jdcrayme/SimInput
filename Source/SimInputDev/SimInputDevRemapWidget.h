@@ -17,12 +17,14 @@ class USimInputDevRemapWidget : public UUserWidget
 
 protected:
 	virtual void NativeOnInitialized() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 private:
 	UAdvancedInputKeySelector* AddCaptureRow(class UGridPanel* Grid, int32& Row, const FString& Label, bool bAllowModifiers, bool bAllowGamepad, TObjectPtr<UTextBlock>& OutValue);
 	UAdvancedInputKeySelector* AddApplyRow(class UGridPanel* Grid, int32& Row, const FString& Label, bool bAllowGamepad, TObjectPtr<UTextBlock>& OutValue);
 	void AddSectionTitle(class UGridPanel* Grid, int32& Row, const FString& Title);
 	void AddColumnHeaders(class UGridPanel* Grid, int32& Row);
+	void AddReadoutRow(class UGridPanel* Grid, int32& Row, const FString& Label, const FString& Hint, TObjectPtr<UTextBlock>& OutValue);
 	void ApplyMapping(FName MappingName, const FInputChord& Chord, UTextBlock* ValueText);
 	void RefreshAppliedValue(FName MappingName, UTextBlock* ValueText);
 	class USimInputUserSettings* GetSettings() const;
@@ -73,6 +75,18 @@ private:
 	TObjectPtr<UTextBlock> LookXValue;
 	UPROPERTY()
 	TObjectPtr<UTextBlock> LookYValue;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> DualValue;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> PressValue;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> ToggleValue;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> DetentValue;
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> StatusText;
