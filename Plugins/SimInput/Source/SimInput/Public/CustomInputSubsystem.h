@@ -5,7 +5,7 @@
 #include "CustomInputSubsystem.generated.h"
 
 UCLASS()
-class UCustomInputSubsystem : public UEnhancedInputLocalPlayerSubsystem
+class SIMINPUT_API UCustomInputSubsystem : public UEnhancedInputLocalPlayerSubsystem
 {
     GENERATED_BODY()
 

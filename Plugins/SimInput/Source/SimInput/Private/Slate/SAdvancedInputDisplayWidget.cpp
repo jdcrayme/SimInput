@@ -1,5 +1,5 @@
 
-#include "SAdvancedInputDisplayWidget.h"
+#include "Slate/SAdvancedInputDisplayWidget.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SButton.h"
 

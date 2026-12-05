@@ -31,7 +31,7 @@ void UCustomInputSubsystem::GetPlayerMappableActionMappingsAndCategories(TArray<
         for (const FEnhancedActionKeyMapping& Mapping : Mappings)
         {
             auto settings = Mapping.GetPlayerMappableKeySettings();
-            if (settings != nullptr) // Check if this specific mapping is player-mappable
+            if (settings != nullptr && UserSettings)
             {
                 auto rowMappings = UserSettings->FindMappingsInRow(Mapping.GetMappingName());
                 for (const auto& rowMapping : rowMappings)

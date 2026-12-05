@@ -8,12 +8,14 @@ public class SimInputDev : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		PublicIncludePaths.Add(ModuleDirectory);
+
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine", "SimInput", "EnhancedInput", "UMG"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			
+			"Slate", "SlateCore", "InputCore", "ApplicationCore", "AssetRegistry", "GameplayTags"
 		});
 	}
 }

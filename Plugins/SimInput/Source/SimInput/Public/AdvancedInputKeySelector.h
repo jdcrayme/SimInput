@@ -18,7 +18,7 @@ class SInputKeySelector;
 struct FButtonStyle;
 
 UCLASS()
-class UAdvancedInputKeySelector : public UWidget
+class SIMINPUT_API UAdvancedInputKeySelector : public UWidget
  {
 	GENERATED_UCLASS_BODY()
 
