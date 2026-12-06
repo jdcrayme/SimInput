@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -202,14 +205,16 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	FKeySelectorDriver Drain;
-	TestTrue(TEXT("Drain selector built"), Drain.Open(false, false));
-	TestTrue(TEXT("Drain selector shown"), Drain.ShowInWindow());
-	TestTrue(TEXT("Drain listen mode"), Drain.BeginListen());
-	Drain.PumpAnalog(EKeys::Gamepad_RightY, -1.f);
-	Drain.PumpAnalog(EKeys::Gamepad_RightY, 1.f);
-	TestFalse(TEXT("A full swing leaves listen mode and clears analog history"), Drain.Widget->GetIsSelectingKey());
-	Drain.Close();
+	{
+		FKeySelectorDriver Driver;
+		TestTrue(TEXT("Selector built"), Driver.Open(false, false));
+		TestTrue(TEXT("Selector shown"), Driver.ShowInWindow());
+		TestTrue(TEXT("Listen mode"), Driver.BeginListen());
+		Driver.PumpAnalog(EKeys::Gamepad_RightY, -1.f);
+		Driver.PumpAnalog(EKeys::Gamepad_RightY, 1.f);
+		TestFalse(TEXT("A full swing selects and leaves listen mode"), Driver.Widget->GetIsSelectingKey());
+		Driver.Close();
+	}
 
 	{
 		FKeySelectorDriver Driver;
@@ -238,6 +243,7 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
 	}
 
 	{
+		// Analog gamepad keys follow bAllowGamepadKeys, like button presses.
 		FKeySelectorDriver Driver;
 		Driver.Open(false, false);
 		Driver.Widget->SetAllowGamepadKeys(false);
@@ -245,11 +251,18 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
 		Driver.BeginListen();
 		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 0.f);
 		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 1.f);
-		TestEqual(TEXT("Analog capture ignores bAllowGamepadKeys"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftTriggerAxis);
+		TestTrue(TEXT("Analog capture is blocked while gamepad keys are disallowed"), Driver.Widget->GetIsSelectingKey());
+
+		Driver.Widget->SetAllowGamepadKeys(true);
+		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 0.f);
+		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 1.f);
+		TestEqual(TEXT("Analog capture works once gamepad keys are allowed"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftTriggerAxis);
+		TestFalse(TEXT("Analog selection ends listen mode"), Driver.Widget->GetIsSelectingKey());
 		Driver.Close();
 	}
 
 	{
+		// Capture history is per instance and cleared whenever listen mode ends.
 		FKeySelectorDriver Driver;
 		Driver.Open(false, false);
 		Driver.ShowInWindow();
@@ -262,7 +275,8 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
 
 		Driver.BeginListen();
 		Driver.PumpAnalog(EKeys::Gamepad_LeftX, -0.1f);
-		TestEqual(TEXT("Stale spread from a cancelled listen can still select"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftX);
+		TestTrue(TEXT("A fresh listen session has no stale history"), Driver.Widget->GetIsSelectingKey());
+		TestFalse(TEXT("No key is selected from a stale spread"), Driver.Widget->GetSelectedKey().Key.IsValid());
 		Driver.Close();
 	}
 	return true;

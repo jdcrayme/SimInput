@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -64,7 +67,7 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
 	float DualSeen = 0.0f;
 	FDualInputControlAxis Dual(Axis, Slew, -1.0f, 1.0f, 1.0f);
 	Dual.Connect(Input, [&DualSeen](float Value) { DualSeen = Value; });
-	bOk &= TestEqual(TEXT("Axis and slew each bind one event"), Input->GetActionEventBindings().Num(), 2);
+	bOk &= TestEqual(TEXT("Axis, slew, slew-completed, and slew-canceled each bind one event"), Input->GetActionEventBindings().Num(), 4);
 
 	Inject(PlayerInput, Axis, 4.0f);
 	Pump(PlayerInput, Input, 0.016f);
@@ -84,6 +87,17 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
 	const float SlewDelta = Dual.FinalValue - BeforeSlew;
 	bOk &= TestTrue(TEXT("Held slew increases the value over time"), SlewDelta > 0.05f && SlewDelta < 0.6f);
 
+	// The integrator must reset when the press ends, so a long gap between two
+	// presses is not applied as a single step on the next press.
+	Inject(PlayerInput, Slew, 1.0f);
+	Pump(PlayerInput, Input, 0.016f);
+	Pump(PlayerInput, Input, 0.016f); // No injected value: the press completes here.
+	FPlatformProcess::Sleep(0.5f);
+	const float BeforeGapPress = Dual.FinalValue;
+	Inject(PlayerInput, Slew, 1.0f);
+	Pump(PlayerInput, Input, 0.016f);
+	bOk &= TestEqual(TEXT("A re-press after a gap does not ingest the gap"), Dual.FinalValue, BeforeGapPress);
+
 	Dual.Disconnect();
 	const float AfterDisconnect = Dual.FinalValue;
 	Inject(PlayerInput, Axis, 0.5f);
@@ -93,6 +107,11 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
 
 	bool bPressed = false;
 	int32 PressEdges = 0;
+	// Note: the ETriggerEvent::Canceled bindings (press reports release, toggle
+	// and detents rearm) have no automation coverage here. InjectInputForAction
+	// always ends actions with Completed; raising Canceled requires a trigger
+	// configuration with real hold timing, e.g. a Hold trigger released before
+	// its threshold. Verify those paths by hand in the PIE harness.
 	FPressInputControlAction Press(PressAction);
 	Press.Connect(Input, [&bPressed, &PressEdges](bool bDown)
 	{

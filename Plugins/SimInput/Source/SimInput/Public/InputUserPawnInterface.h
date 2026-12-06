@@ -1,4 +1,5 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -26,6 +27,7 @@ public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Input")
 	const TArray<UInputMappingContext*> GetInputMappingContexts() const;
 
-	// Pure C++ virtual function as an alternative
-	virtual const TArray<UInputMappingContext*> GetInputMappingContextsPure() const = 0;
+	// C++ accessor. Default returns an empty list so a pawn can implement the
+	// interface without overriding this; override it to advertise real contexts.
+	virtual const TArray<UInputMappingContext*> GetInputMappingContextsPure() const;
 };

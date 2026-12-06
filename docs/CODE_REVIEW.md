@@ -413,3 +413,67 @@ jobs:
 - Escape keys and analog capture are genuine gaps in stock UMG, solved here.
 - The dev-host pattern (tests live outside the plugin) is exactly how a plugin
   repo should be laid out.
+
+---
+
+# Second pass — 2026-12-06 (commit `7846f5b`)
+
+- **Scope:** everything added since the first review — the four control
+  helpers, the PIE remap harness, the automation suite — plus a re-check of
+  every first-pass finding.
+- **Outcome:** the fixable findings went into the `review-fixes` patch series
+  (nine commits). The structural work is documented in
+  [docs/ROADMAP.md](ROADMAP.md) instead, because it needs design decisions
+  rather than mechanical fixes.
+
+## New findings (and their resolution)
+
+| ID | Finding | Resolution |
+|----|---------|------------|
+| N1 | The slew integrator (`FDualInputControlAxis`) never reset `LastActionTime` when the press ended, so the first tick of the *next* press applied the whole gap between presses as one step — a 5 s pause with a 2 s `FullChangeDurationSec` slammed the value into the clamp | **Fixed**: reset on `Completed`/`Canceled`, per-tick delta clamped to 0.25 s; regression test added |
+| N2 | The control helpers are USTRUCTs that own input bindings and `Disconnect()` in their destructor — copying/moving one (e.g. growing a `UPROPERTY` array containing them) silently removes its bindings | **Deferred to ROADMAP R3/R4** (shared binding state or a binder component); the safe interim contract is "connect once, never copy after" |
+| N3 | The analog live preview was dead code: the text block's `Text` is a bound attribute, which shadows `SetText` | **Fixed**: preview flows through `AnalogPreviewText` and the `GetSelectedKeyText` getter |
+| N4 | `Press`/`Toggle`/`Detents` never handled `ETriggerEvent::Canceled` — cancellable triggers (hold released early, broken chords) left them stuck held / swallowed the next press | **Fixed**: `Canceled` bound alongside `Completed` (no automation possible — the injection API always completes actions; noted in the test) |
+| N5 | Two characterization tests enshrined the D2/F3 bugs, including a "drain" driver that existed purely to work around the shared static map | **Fixed with the bugs**: tests inverted, drain driver deleted |
+| N6 | `SimInputDev.uproject` committed the engine's MCP/agent toolset plugins, so the public dev host silently ran an MCP stack | **Fixed**: uproject split into plain + `SimInputDev.Agent.uproject` |
+| N7 | `DefaultContexts` remains C++-only, call-site-less, and hard-referenced | **Deferred to ROADMAP** (soft refs + `Initialize` override + BP exposure) |
+| N8 | `FDualInputControlAxisWithDetents.FinalValue` was editable although the first axis event overwrites it; dead `LastAxisValue` members; silent `Detents < 2` rewrite; duplicated private deps in `SimInput.Build.cs` | **Fixed** |
+
+## First-pass findings — status after the fix series
+
+| ID | Status |
+|----|--------|
+| D1 (`UserSettings` null deref) | Fixed before this pass (verified, tested) |
+| D2 (shared `static AxisMap`) | **Fixed** — per-instance member, reset on every listen-mode exit |
+| D3 (missing `_Implementation`) | **Fixed** — default implementation shipped; `GetInputMappingContextsPure` consolidation deferred (R5, breaking) |
+| D4 (missing `SIMINPUT_API`) | Fixed before this pass (verified) |
+| D5 (no LICENSE) | **Fixed** — MIT added; swap the file if another license is preferred |
+| D6/D7 (blocking, unscoped discovery) | Open — deferred to ROADMAP feature 3 / R1 |
+| D8 (engine-private `DefaultStyleCache.h`) | **Fixed** — `FUMGCoreStyle` / `FAppStyle` |
+| M1 (focus hardcode) | **Fixed** — returns `bIsFocusable` |
+| M2 (append semantics) | Kept as intended behavior — now asserted by `SimInput.Subsystem.GetAllAppends` and documented on the node |
+| M3 (dead branches, unreachable guard) | **Fixed** |
+| M4 (cruft: stale comment, unused fwd decl, private include from public header, commented-out line, unused local) | **Fixed** (the `SAdvancedInputDisplayWidget.*` file rename deliberately deferred — breaking include churn) |
+| M5 (function name promises categories) | Open — deferred (breaking rename, ROADMAP) |
+| M6 (`abs()`, commented debug code) | **Fixed** |
+| M7 (template copyright headers) | **Fixed** — project headers + MIT |
+| M8 (`.gitignore` typo) | **Fixed** |
+| M9 (`RegisterDefaultContexts` details) | Null check fixed earlier; soft refs and auto-call deferred (N7) |
+| M10 (test coverage) | Addressed earlier — the suite now covers subsystem, settings, pawn interface, key capture, and the helpers |
+| F2 (Enter does not clear) | Documented as deliberate (Enter stays free for UI navigation) in the README |
+| F3 (analog ignores `bAllowGamepadKeys`) | **Fixed** — gamepad analog keys follow the filter; harness row updated |
+| F4–F7 | No action (headline features / already documented) |
+
+## Testing the fix series
+
+Apply the patch on top of `7846f5b`, build the dev host, and run
+`Automation RunTests SimInput`. Compared to `main`, expect:
+
+- `SimInput.ControlHelpers` — binding count is now 4; new "re-press after a
+  gap" assertion.
+- `SimInput.KeySelector.Analog` — the drain driver is gone; the stale-history
+  and `bAllowGamepadKeys` assertions are inverted (they now assert the fixed
+  behavior).
+- `SimInput.PawnInterface.ReturnsContexts` — new default-implementation
+  assertions via `ASimInputDevBarePawn`.
+- Everything else unchanged.

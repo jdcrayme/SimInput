@@ -34,7 +34,9 @@ A fork of the engine's Input Key Selector with additions:
   widget.
 - **Analog capture:** while listening, the widget tracks stick/trigger axes and
   selects the axis with the largest excursion past a ~0.3 threshold — the stock
-  UMG widget cannot rebind axes at all.
+  UMG widget cannot rebind axes at all. Gamepad axes follow `bAllowGamepadKeys`,
+  and the current best guess is previewed on the button while you move the
+  stick.
 - **Escape keys:** an editable `EscapeKeys` array (defaults to
   `Gamepad_Special_Right`, the console "Menu" button) that cancel listen mode
   like Escape does.
@@ -150,7 +152,7 @@ or `FToggleInputControlAction` from SimAircraft redirect to these types. See
 | `UCustomInputSubsystem` | `GetPlayerMappableActionMappingsAndCategories(OutRows)` | Current key rows for the remap UI. |
 | `UAdvancedInputKeySelector` | `SelectedKey`, `OnKeySelected`, `OnIsSelectingKeyChanged` | Same shape as the stock Input Key Selector. |
 | `UAdvancedInputKeySelector` | `EscapeKeys`, `SetEscapeKeys` | Keys that cancel listen mode (default: `Gamepad_Special_Right`). |
-| `UAdvancedInputKeySelector` | `bAllowModifierKeys`, `bAllowGamepadKeys` | Chord and gamepad filtering (buttons only — see limitations). |
+| `UAdvancedInputKeySelector` | `bAllowModifierKeys`, `bAllowGamepadKeys` | Chord and gamepad filtering (applies to buttons and analog capture). |
 | `IInputUserPawnInterface` | `GetInputMappingContexts` / `GetInputMappingContextsPure` | Let a pawn advertise its mapping contexts. |
 | `USimInputUserSettings` | `DefaultContexts`, `RegisterDefaultContexts()` | Fixed set of contexts registered in addition to auto-discovery. Null entries are skipped. |
 | `FDualInputControlAxis` | `Connect` / `Disconnect` | Axis sets the value; a held action slews it. Callback is `void(float)`. |
@@ -160,14 +162,19 @@ or `FToggleInputControlAction` from SimAircraft redirect to these types. See
 
 ## Building the dev host
 
+Open `SimInputDev.uproject` in the editor, or build from the command line
+(replace `UE_ROOT` with your engine install):
+
 ```bat
 set UE_ROOT=E:\Unreal\UE_5.8
 "%UE_ROOT%\Engine\Build\BatchFiles\Build.bat" SimInputDevEditor Win64 Development ^
   -project="%CD%\SimInputDev.uproject" -WaitMutex
 ```
 
-Adjust `UE_ROOT` to your engine install. Opening `SimInputDev.uproject` in the
-editor and letting it compile also works.
+`SimInputDev.Agent.uproject` is the same project with the engine's
+MCP/editor toolset plugins enabled — open that one when driving the editor
+through agent tooling; the plain `.uproject` is what CI and contributors
+should use.
 
 ## Running tests
 
@@ -202,21 +209,19 @@ The helper rows read keys that are not used by the default pawn:
 ## Known limitations
 
 These are the ones most likely to bite — the full list with file/line references
-and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
+and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md), and planned
+work is tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - IMC discovery scans `/Game` only. Mapping contexts inside plugin content
   folders are not found; register those via `DefaultContexts`.
 - `GetAllIMCAssets` synchronously loads every discovered IMC — a large project
-  will hitch when the remap UI opens.
-- The analog capture path ignores `bAllowGamepadKeys`.
+  will hitch when the remap UI opens. Reworking discovery is tracked in
+  [docs/ROADMAP.md](docs/ROADMAP.md).
 - There is no keyboard binding-clear gesture: right mouse click or Gamepad A
-  clear a binding; pressing Enter (stock engine behavior) does not.
-- No LICENSE file yet, so the repo is legally all-rights-reserved until one is
-  added.
+  clear a binding; pressing Enter (stock engine behavior) does not. This is
+  deliberate — Enter stays free for UI navigation — but easy to change in
+  `SAdvancedInputKeySelector::OnKeyDown` if you prefer the stock behavior.
 
 ## License
 
-Not yet declared. Everything committed here defaults to all rights reserved,
-which conflicts with the repo's purpose (consumer projects syncing the plugin
-in). Adding a permissive license (e.g. MIT) is strongly recommended — see the
-review doc.
+Distributed under the MIT License — see [LICENSE](LICENSE).

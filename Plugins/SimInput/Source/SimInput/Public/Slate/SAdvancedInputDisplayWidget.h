@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #include "CoreMinimal.h"
@@ -128,7 +131,7 @@ public:
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
 	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;
-	virtual bool SupportsKeyboardFocus() const override { return true; }
+	virtual bool SupportsKeyboardFocus() const override { return bIsFocusable; }
 
 private:
 
@@ -195,4 +198,10 @@ private:
 
 	/** Can this button be focused? */
 	bool bIsFocusable;
+
+	/** Per-instance analog capture history: X = current, Y = min, Z = max excursion. */
+	TMap<FKey, FVector> AxisMap;
+
+	/** Best-guess analog key previewed while listening; empty when there is no preview. */
+	FText AnalogPreviewText;
 };

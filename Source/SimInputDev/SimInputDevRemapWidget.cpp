@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "SimInputDevRemapWidget.h"
 
 #include "AdvancedInputKeySelector.h"
@@ -80,7 +83,7 @@ void USimInputDevRemapWidget::NativeOnInitialized()
 	AddCaptureRow(Grid, Row, TEXT("Chord"), true, false, ChordValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnChordCaptured);
 	AddCaptureRow(Grid, Row, TEXT("Mouse"), false, false, MouseValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnMouseCaptured);
 	AddCaptureRow(Grid, Row, TEXT("Gamepad button"), false, true, GamepadValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnGamepadCaptured);
-	AddCaptureRow(Grid, Row, TEXT("Analog axis"), false, false, AnalogValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnAnalogCaptured);
+	AddCaptureRow(Grid, Row, TEXT("Analog axis"), false, true, AnalogValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnAnalogCaptured);
 
 	AddSectionTitle(Grid, Row, TEXT("Apply to player mappings"));
 	AddApplyRow(Grid, Row, TEXT("Jump (Boolean)"), false, JumpValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnJumpCaptured);

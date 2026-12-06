@@ -1,0 +1,2034 @@
+From 3a2dfddda3a8ea82e8841bbc1b77377027c7b0e7 Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:14:20 +0000
+Subject: [PATCH 1/9] DualInputControlAxis: reset the slew integrator between
+ presses
+
+The Triggered handler integrates wall-clock time since the last trigger
+tick (LastActionTime). LastActionTime was never reset when the slew
+action ended, so the first Triggered of the NEXT press applied the whole
+gap between presses as one step - with a 2 second FullChangeDurationSec,
+a 5 second pause slammed the value straight into the clamp (review N1).
+
+- Bind ETriggerEvent::Completed and ETriggerEvent::Canceled on the slew
+  action to reset LastActionTime, mirroring the detent helper.
+- Clamp the per-tick delta to 0.25 s so one hitched frame cannot jump
+  the value either.
+- Drop the dead LastAxisValue member.
+- Automation: the binding count is now 4, and a new assertion covers
+  release -> long gap -> re-press staying put instead of jumping.
+---
+ .../Private/Controls/DualInputControlAxis.cpp | 29 +++++++++++++++++--
+ .../Public/Controls/DualInputControlAxis.h    |  3 +-
+ .../DevTest/SimInputControlHelperTests.cpp    | 13 ++++++++-
+ 3 files changed, 41 insertions(+), 4 deletions(-)
+
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
+index ebe5829..802422e 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
+@@ -2,6 +2,12 @@
+ 
+ #include "EnhancedInputComponent.h"
+ 
++namespace
++{
++	// A single hitched frame must not slew the value by seconds' worth of travel.
++	constexpr double MaxSlewDeltaSeconds = 0.25;
++}
++
+ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> EnhancedInputComponent, TFunction<void(float)> Callback)
+ {
+ 	if (!EnhancedInputComponent.IsValid())
+@@ -19,7 +25,6 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
+ 			[this, Callback](const FInputActionValue& Value)
+ 			{
+ 				AxisValue = Value.Get<float>();
+-				LastAxisValue = AxisValue;
+ 				FinalValue = FMath::Clamp(AxisValue, MinValue, MaxValue);
+ 				Callback(FinalValue);
+ 			});
+@@ -34,7 +39,7 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
+ 				double DeltaSeconds = 0.0;
+ 				if (LastActionTime >= 0.0)
+ 				{
+-					DeltaSeconds = CurrentTime - LastActionTime;
++					DeltaSeconds = FMath::Min(CurrentTime - LastActionTime, MaxSlewDeltaSeconds);
+ 				}
+ 				LastActionTime = CurrentTime;
+ 
+@@ -46,6 +51,16 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
+ 				}
+ 				Callback(FinalValue);
+ 			});
++
++		// The integrator resets whenever the press ends (Completed, or Canceled for
++		// triggers that can cancel mid-press). Without this, the first Triggered of
++		// the next press ingests the whole gap between presses as one giant step.
++		auto ResetSlewIntegrator = [this](const FInputActionValue&)
++		{
++			LastActionTime = -1.0;
++		};
++		ActionCompletedBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Completed, ResetSlewIntegrator);
++		ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled, ResetSlewIntegrator);
+ 	}
+ }
+ 
+@@ -61,10 +76,20 @@ void FDualInputControlAxis::Disconnect()
+ 		{
+ 			PinnedInputComponent->RemoveBinding(ActionBindingHandle.GetValue());
+ 		}
++		if (ActionCompletedBindingHandle.IsSet())
++		{
++			PinnedInputComponent->RemoveBinding(ActionCompletedBindingHandle.GetValue());
++		}
++		if (ActionCanceledBindingHandle.IsSet())
++		{
++			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
++		}
+ 	}
+ 
+ 	AxisBindingHandle.Reset();
+ 	ActionBindingHandle.Reset();
++	ActionCompletedBindingHandle.Reset();
++	ActionCanceledBindingHandle.Reset();
+ 	ConnectedEnhancedInputComponent.Reset();
+ 	LastActionTime = -1.0;
+ }
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
+index f6f1793..a91484b 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
+@@ -60,9 +60,10 @@ private:
+ 
+ 	float AxisValue = 0.0f;
+ 	float ActionValue = 0.0f;
+-	float LastAxisValue = 0.0f;
+ 	double LastActionTime = -1.0;
+ 
+ 	TOptional<FInputBindingHandle> AxisBindingHandle;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle;
++	TOptional<FInputBindingHandle> ActionCompletedBindingHandle;
++	TOptional<FInputBindingHandle> ActionCanceledBindingHandle;
+ };
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+index a94bf64..cd5169e 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+@@ -64,7 +64,7 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
+ 	float DualSeen = 0.0f;
+ 	FDualInputControlAxis Dual(Axis, Slew, -1.0f, 1.0f, 1.0f);
+ 	Dual.Connect(Input, [&DualSeen](float Value) { DualSeen = Value; });
+-	bOk &= TestEqual(TEXT("Axis and slew each bind one event"), Input->GetActionEventBindings().Num(), 2);
++	bOk &= TestEqual(TEXT("Axis, slew, slew-completed, and slew-canceled each bind one event"), Input->GetActionEventBindings().Num(), 4);
+ 
+ 	Inject(PlayerInput, Axis, 4.0f);
+ 	Pump(PlayerInput, Input, 0.016f);
+@@ -84,6 +84,17 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
+ 	const float SlewDelta = Dual.FinalValue - BeforeSlew;
+ 	bOk &= TestTrue(TEXT("Held slew increases the value over time"), SlewDelta > 0.05f && SlewDelta < 0.6f);
+ 
++	// The integrator must reset when the press ends, so a long gap between two
++	// presses is not applied as a single step on the next press.
++	Inject(PlayerInput, Slew, 1.0f);
++	Pump(PlayerInput, Input, 0.016f);
++	Pump(PlayerInput, Input, 0.016f); // No injected value: the press completes here.
++	FPlatformProcess::Sleep(0.5f);
++	const float BeforeGapPress = Dual.FinalValue;
++	Inject(PlayerInput, Slew, 1.0f);
++	Pump(PlayerInput, Input, 0.016f);
++	bOk &= TestEqual(TEXT("A re-press after a gap does not ingest the gap"), Dual.FinalValue, BeforeGapPress);
++
+ 	Dual.Disconnect();
+ 	const float AfterDisconnect = Dual.FinalValue;
+ 	Inject(PlayerInput, Axis, 0.5f);
+-- 
+2.47.3
+
+
+From 2963b9f9dfd457e2f344677e6441fb044468cb12 Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:15:04 +0000
+Subject: [PATCH 2/9] Control helpers: handle ETriggerEvent::Canceled (review
+ N4)
+
+Press, Toggle, and the detent stepper only rearmed on Completed. Any
+trigger configuration that can cancel mid-press (a chord broken while
+held, a hold trigger released before its threshold, custom triggers)
+never fires Completed, which left the helpers stuck:
+
+- FPressInputControlAction kept reporting the control as held.
+- FToggleInputControlAction and the detent stepper swallowed the next
+  real press because they never rearmed.
+
+Bind Canceled alongside Completed on all three helpers: press reports
+the release (only if it reported the press), toggle and detents rearm
+without firing - a canceled gesture did not complete, so it must not
+count as a tap or a step.
+
+FDualInputControlAxisWithDetents also gets its N8 cleanups here because
+the same files are touched: FinalValue is now VisibleAnywhere/
+BlueprintReadOnly (matching FDualInputControlAxis - a hand-edited value
+was overwritten by the first axis event anyway), the dead LastAxisValue
+member is gone, and the Detents < 2 fallback logs a warning instead of
+silently rewriting edited data.
+
+No automation coverage for the Canceled paths: the injection API always
+ends actions with Completed. Noted in the test file.
+---
+ .../DualInputControlAxisWithDetents.cpp        | 16 +++++++++++++++-
+ .../Controls/PressInputControlAction.cpp       | 18 ++++++++++++++++++
+ .../Controls/ToggleInputControlAction.cpp      | 14 ++++++++++++++
+ .../Controls/DualInputControlAxisWithDetents.h |  4 ++--
+ .../Public/Controls/PressInputControlAction.h  |  1 +
+ .../Public/Controls/ToggleInputControlAction.h |  1 +
+ .../DevTest/SimInputControlHelperTests.cpp     |  5 +++++
+ 7 files changed, 56 insertions(+), 3 deletions(-)
+
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
+index 0140c8c..c245bd5 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
+@@ -1,11 +1,13 @@
+ #include "Controls/DualInputControlAxisWithDetents.h"
+ 
+ #include "EnhancedInputComponent.h"
++#include "Logging/LogCore.h"
+ 
+ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComponent> EnhancedInputComponent, TFunction<void(float)> Callback)
+ {
+ 	if (Detents.Num() < 2)
+ 	{
++		UE_LOG(LogTemp, Warning, TEXT("FDualInputControlAxisWithDetents needs at least two detents (found %d); using MinValue..MaxValue instead."), Detents.Num());
+ 		Detents = { MinValue, MaxValue };
+ 	}
+ 	Detents.Sort();
+@@ -25,7 +27,6 @@ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComp
+ 			[this, Callback](const FInputActionValue& Value)
+ 			{
+ 				AxisValue = Value.Get<float>();
+-				LastAxisValue = AxisValue;
+ 				FinalValue = FMath::Clamp(AxisValue, MinValue, MaxValue);
+ 				Callback(FinalValue);
+ 			});
+@@ -86,6 +87,14 @@ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComp
+ 			{
+ 				bActionProcessed = false;
+ 			});
++
++		// Canceled presses never fire Completed; rearm so the next real press
++		// can step again.
++		ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
++			[this](const FInputActionValue& Value)
++			{
++				bActionProcessed = false;
++			});
+ 	}
+ }
+ 
+@@ -105,11 +114,16 @@ void FDualInputControlAxisWithDetents::Disconnect()
+ 		{
+ 			PinnedInputComponent->RemoveBinding(ActionCompletedBindingHandle.GetValue());
+ 		}
++		if (ActionCanceledBindingHandle.IsSet())
++		{
++			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
++		}
+ 	}
+ 
+ 	AxisBindingHandle.Reset();
+ 	ActionBindingHandle.Reset();
+ 	ActionCompletedBindingHandle.Reset();
++	ActionCanceledBindingHandle.Reset();
+ 	ConnectedEnhancedInputComponent.Reset();
+ 	bActionProcessed = false;
+ }
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
+index 5d3a22e..dd39d9b 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
+@@ -34,6 +34,19 @@ void FPressInputControlAction::Connect(TWeakObjectPtr<UEnhancedInputComponent> E
+ 			bActionStarted = false;
+ 			Callback(false);
+ 		});
++
++	// A canceled press (chord broken mid-hold, hold trigger released before its
++	// threshold, ...) never fires Completed. Report the release here so a
++	// consumer is not left thinking the control is still held down.
++	ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
++		[this, Callback](const FInputActionValue& Value)
++		{
++			if (bActionStarted)
++			{
++				bActionStarted = false;
++				Callback(false);
++			}
++		});
+ }
+ 
+ void FPressInputControlAction::Disconnect()
+@@ -48,10 +61,15 @@ void FPressInputControlAction::Disconnect()
+ 		{
+ 			PinnedInputComponent->RemoveBinding(ActionBindingHandle2.GetValue());
+ 		}
++		if (ActionCanceledBindingHandle.IsSet())
++		{
++			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
++		}
+ 	}
+ 
+ 	ActionBindingHandle1.Reset();
+ 	ActionBindingHandle2.Reset();
++	ActionCanceledBindingHandle.Reset();
+ 	ConnectedEnhancedInputComponent.Reset();
+ 	bActionStarted = false;
+ }
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
+index 771a992..2441f4b 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
+@@ -33,6 +33,15 @@ void FToggleInputControlAction::Connect(TWeakObjectPtr<UEnhancedInputComponent>
+ 		{
+ 			bActionStarted = false;
+ 		});
++
++	// Canceled presses (chord broken mid-hold, hold trigger released early,
++	// ...) never fire Completed. Rearm without toggling: the gesture did not
++	// finish, so it must not count as a tap.
++	ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
++		[this](const FInputActionValue& Value)
++		{
++			bActionStarted = false;
++		});
+ }
+ 
+ void FToggleInputControlAction::Disconnect()
+@@ -47,10 +56,15 @@ void FToggleInputControlAction::Disconnect()
+ 		{
+ 			PinnedInputComponent->RemoveBinding(ActionBindingHandle2.GetValue());
+ 		}
++		if (ActionCanceledBindingHandle.IsSet())
++		{
++			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
++		}
+ 	}
+ 
+ 	ActionBindingHandle1.Reset();
+ 	ActionBindingHandle2.Reset();
++	ActionCanceledBindingHandle.Reset();
+ 	ConnectedEnhancedInputComponent.Reset();
+ 	bActionStarted = false;
+ }
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
+index 407392b..6584394 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
+@@ -38,7 +38,7 @@ struct SIMINPUT_API FDualInputControlAxisWithDetents
+ 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Control")
+ 	float MaxValue = 1.0f;
+ 
+-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Control")
++	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Control")
+ 	float FinalValue = 0.0f;
+ 
+ 	UPROPERTY(EditAnywhere, Category = "Input")
+@@ -56,10 +56,10 @@ private:
+ 
+ 	float AxisValue = 0.0f;
+ 	float ActionValue = 0.0f;
+-	float LastAxisValue = 0.0f;
+ 	bool bActionProcessed = false;
+ 
+ 	TOptional<FInputBindingHandle> AxisBindingHandle;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle;
+ 	TOptional<FInputBindingHandle> ActionCompletedBindingHandle;
++	TOptional<FInputBindingHandle> ActionCanceledBindingHandle;
+ };
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h b/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
+index c927b82..52063f4 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
+@@ -35,5 +35,6 @@ private:
+ 	TWeakObjectPtr<UEnhancedInputComponent> ConnectedEnhancedInputComponent;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle1;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle2;
++	TOptional<FInputBindingHandle> ActionCanceledBindingHandle;
+ 	bool bActionStarted = false;
+ };
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h b/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
+index 490cfc1..925ed03 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
+@@ -35,5 +35,6 @@ private:
+ 	TWeakObjectPtr<UEnhancedInputComponent> ConnectedEnhancedInputComponent;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle1;
+ 	TOptional<FInputBindingHandle> ActionBindingHandle2;
++	TOptional<FInputBindingHandle> ActionCanceledBindingHandle;
+ 	bool bActionStarted = false;
+ };
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+index cd5169e..66090a4 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+@@ -104,6 +104,11 @@ bool FSimInputControlHelpers::RunTest(const FString& Parameters)
+ 
+ 	bool bPressed = false;
+ 	int32 PressEdges = 0;
++	// Note: the ETriggerEvent::Canceled bindings (press reports release, toggle
++	// and detents rearm) have no automation coverage here. InjectInputForAction
++	// always ends actions with Completed; raising Canceled requires a trigger
++	// configuration with real hold timing, e.g. a Hold trigger released before
++	// its threshold. Verify those paths by hand in the PIE harness.
+ 	FPressInputControlAction Press(PressAction);
+ 	Press.Connect(Input, [&bPressed, &PressEdges](bool bDown)
+ 	{
+-- 
+2.47.3
+
+
+From 4b6a8a5a838468036c72fe0513e41ead77bb144e Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:15:15 +0000
+Subject: [PATCH 3/9] Slate key selector: per-instance analog history, working
+ preview, gamepad gating (D2, N3, F3, M1, M6)
+
+D2: OnAnalogValueChanged kept its axis min/max history in a function-local
+'static TMap AxisMap', shared by every selector instance and only cleared
+after a successful selection. Escape and OnFocusLost cancelled listen mode
+without clearing, so stale spreads leaked into the next session (binding
+the wrong axis, or freezing an axis below the 0.3 threshold), and two
+listening selectors cross-contaminated each other. The history is now a
+per-instance member reset on every exit from listen mode.
+
+N3: the live preview never rendered. The text block's Text is a bound
+attribute (GetSelectedKeyText), which shadows SetText, so the preview
+assignment was dead code. The best-guess key now flows through
+AnalogPreviewText and is returned by the getter while listening.
+
+F3: the analog path ignored bAllowGamepadKeys - gamepad sticks could be
+captured by selectors explicitly configured to disallow gamepad keys.
+Gamepad analog keys now follow the same filter as button presses. The
+dev harness's 'Analog axis' row enables gamepad keys accordingly.
+
+M1: SupportsKeyboardFocus hardcoded true and ignored the IsFocusable
+argument; it now returns bIsFocusable like the stock widget.
+
+M6: unqualified abs() replaced with FMath::Abs, commented-out debug
+logging and ProgressBar leftovers removed.
+
+Tests: the 'drain' driver (which existed only to work around the shared
+static) is gone; the stale-spread and ignores-bAllowGamepadKeys
+characterization tests are inverted to assert the fixed behavior.
+
+README: known-limitations updated (analog gating fixed, Enter-to-clear
+documented as deliberate).
+---
+ .../Slate/SAdvancedInputDisplayWidget.cpp     | 78 +++++++++++--------
+ .../Slate/SAdvancedInputDisplayWidget.h       |  8 +-
+ README.md                                     | 16 ++--
+ .../DevTest/SimInputKeySelectorTests.cpp      | 31 +++++---
+ Source/SimInputDev/SimInputDevRemapWidget.cpp |  2 +-
+ 5 files changed, 83 insertions(+), 52 deletions(-)
+
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp b/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
+index ef4525c..7170755 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
+@@ -39,6 +39,12 @@ FText SAdvancedInputKeySelector::GetSelectedKeyText() const
+ {
+ 	if (bIsSelectingKey)
+ 	{
++		// While capturing an analog axis, preview the current best-guess key
++		// instead of the static "..." placeholder.
++		if (!AnalogPreviewText.IsEmpty())
++		{
++			return AnalogPreviewText;
++		}
+ 		return KeySelectionText;
+ 	}
+ 	else if (SelectedKey.IsSet())
+@@ -123,6 +129,14 @@ void SAdvancedInputKeySelector::SetIsSelectingKey(bool bInIsSelectingKey)
+ 	if (bIsSelectingKey != bInIsSelectingKey)
+ 	{
+ 		bIsSelectingKey = bInIsSelectingKey;
++		if (!bIsSelectingKey)
++		{
++			// Every exit path (selection, Escape, focus loss, mouse click)
++			// clears the analog capture history so a stale spread can never
++			// leak into the next listen session.
++			AxisMap.Reset();
++			AnalogPreviewText = FText::GetEmpty();
++		}
+ 		// Prevents certain inputs from being consumed by the button
+ 		if (Button.IsValid())
+ 		{
+@@ -139,54 +153,52 @@ bool SAdvancedInputKeySelector::IsEscapeKey(const FKey& InKey) const
+ 
+ FReply SAdvancedInputKeySelector::OnAnalogValueChanged(const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent)
+ {
+-	if (!bIsSelectingKey)
++	// Gamepad analog keys follow the same bAllowGamepadKeys filter as button presses.
++	if (!bIsSelectingKey || (InAnalogInputEvent.GetKey().IsGamepadKey() && !bAllowGamepadKeys))
++	{
+ 		return FReply::Unhandled();
++	}
+ 
+-	/** Map of axis so that we can see which has moved more **/
+-	static TMap<FKey, FVector> AxisMap;
+-	auto eventKey = InAnalogInputEvent.GetKey();
+-	auto eventVal = InAnalogInputEvent.GetAnalogValue();
++	// Map of axis excursions so we can see which axis has moved the most.
++	const FKey EventKey = InAnalogInputEvent.GetKey();
++	const float EventValue = InAnalogInputEvent.GetAnalogValue();
+ 
+-	if (AxisMap.Contains(eventKey))
++	if (FVector* AxisState = AxisMap.Find(EventKey))
+ 	{
+-		AxisMap[eventKey].X = eventVal;
+-		AxisMap[eventKey].Y = AxisMap[eventKey].Y < eventVal ? AxisMap[eventKey].Y : eventVal;
+-		AxisMap[eventKey].Z = AxisMap[eventKey].Z > eventVal ? AxisMap[eventKey].Z : eventVal;
+-
+-		//UE_LOG(LogTemp, Warning, TEXT("%s: %f (%f,%f)"), *eventKey.ToString(), AxisMap[eventKey].X, AxisMap[eventKey].Y, AxisMap[eventKey].Z);
++		AxisState->X = EventValue;                                   // current
++		AxisState->Y = FMath::Min(AxisState->Y, EventValue); // min
++		AxisState->Z = FMath::Max(AxisState->Z, EventValue); // max
+ 	}
+-	else {
+-
+-		//UE_LOG(LogTemp, Warning, TEXT("Added: %s %f"), *eventKey.ToString(), eventVal);
+-		AxisMap.Add(eventKey, { eventVal, eventVal, eventVal });
++	else
++	{
++		AxisMap.Add(EventKey, FVector(EventValue, EventValue, EventValue));
+ 	}
+ 
+-	FKey bestGuessKey;
+-	float bestGuessVal = 0;
+-	for (auto val : AxisMap)
++	FKey BestGuessKey;
++	float BestGuessSpread = 0.0f;
++	for (const TPair<FKey, FVector>& Axis : AxisMap)
+ 	{
+-		auto spread = abs(val.Value.Y - val.Value.Z);
+-
+-		if (spread > bestGuessVal)
++		const float Spread = FMath::Abs(Axis.Value.Y - Axis.Value.Z);
++		if (Spread > BestGuessSpread)
+ 		{
+-			bestGuessVal = spread;
+-			bestGuessKey = val.Key;
++			BestGuessSpread = Spread;
++			BestGuessKey = Axis.Key;
+ 		}
+ 	}
+ 
+-	if (bestGuessVal > 0.3) {
+-		SelectKey(bestGuessKey, false, false, false, false);
+-		SetIsSelectingKey(false);
+-		AxisMap.Empty();
++	if (BestGuessSpread > 0.3f)
++	{
++		SelectKey(BestGuessKey, false, false, false, false);
++		SetIsSelectingKey(false); // Also clears AxisMap and the preview text.
++		return FReply::Handled();
+ 	}
+ 
+-	if (bestGuessVal > 0)
++	if (BestGuessSpread > 0.0f)
+ 	{
+-		if (TextBlock.IsValid())
+-			TextBlock->SetText(FText::FromString(FString::Printf(TEXT("%s"), *bestGuessKey.ToString())));
+-
+-		//if (AxisMap.Contains(bestGuessKey) && ProgressBar.IsValid())
+-		//	ProgressBar->SetPercent(AxisMap[bestGuessKey].X);
++		// Live preview of the current best guess. The text block's text is a
++		// bound attribute (GetSelectedKeyText), so the preview has to go
++		// through that getter - a direct SetText would be shadowed by it.
++		AnalogPreviewText = FText::FromString(BestGuessKey.ToString());
+ 	}
+ 
+ 	return FReply::Handled();
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h b/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
+index 6e03fe8..c2cb322 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
+@@ -128,7 +128,7 @@ public:
+ 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+ 	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
+ 	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;
+-	virtual bool SupportsKeyboardFocus() const override { return true; }
++	virtual bool SupportsKeyboardFocus() const override { return bIsFocusable; }
+ 
+ private:
+ 
+@@ -195,4 +195,10 @@ private:
+ 
+ 	/** Can this button be focused? */
+ 	bool bIsFocusable;
++
++	/** Per-instance analog capture history: X = current, Y = min, Z = max excursion. */
++	TMap<FKey, FVector> AxisMap;
++
++	/** Best-guess analog key previewed while listening; empty when there is no preview. */
++	FText AnalogPreviewText;
+ };
+diff --git a/README.md b/README.md
+index 7e449ca..7ad381f 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,9 @@ A fork of the engine's Input Key Selector with additions:
+   widget.
+ - **Analog capture:** while listening, the widget tracks stick/trigger axes and
+   selects the axis with the largest excursion past a ~0.3 threshold — the stock
+-  UMG widget cannot rebind axes at all.
++  UMG widget cannot rebind axes at all. Gamepad axes follow `bAllowGamepadKeys`,
++  and the current best guess is previewed on the button while you move the
++  stick.
+ - **Escape keys:** an editable `EscapeKeys` array (defaults to
+   `Gamepad_Special_Right`, the console "Menu" button) that cancel listen mode
+   like Escape does.
+@@ -150,7 +152,7 @@ or `FToggleInputControlAction` from SimAircraft redirect to these types. See
+ | `UCustomInputSubsystem` | `GetPlayerMappableActionMappingsAndCategories(OutRows)` | Current key rows for the remap UI. |
+ | `UAdvancedInputKeySelector` | `SelectedKey`, `OnKeySelected`, `OnIsSelectingKeyChanged` | Same shape as the stock Input Key Selector. |
+ | `UAdvancedInputKeySelector` | `EscapeKeys`, `SetEscapeKeys` | Keys that cancel listen mode (default: `Gamepad_Special_Right`). |
+-| `UAdvancedInputKeySelector` | `bAllowModifierKeys`, `bAllowGamepadKeys` | Chord and gamepad filtering (buttons only — see limitations). |
++| `UAdvancedInputKeySelector` | `bAllowModifierKeys`, `bAllowGamepadKeys` | Chord and gamepad filtering (applies to buttons and analog capture). |
+ | `IInputUserPawnInterface` | `GetInputMappingContexts` / `GetInputMappingContextsPure` | Let a pawn advertise its mapping contexts. |
+ | `USimInputUserSettings` | `DefaultContexts`, `RegisterDefaultContexts()` | Fixed set of contexts registered in addition to auto-discovery. Null entries are skipped. |
+ | `FDualInputControlAxis` | `Connect` / `Disconnect` | Axis sets the value; a held action slews it. Callback is `void(float)`. |
+@@ -207,12 +209,12 @@ and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
+ - IMC discovery scans `/Game` only. Mapping contexts inside plugin content
+   folders are not found; register those via `DefaultContexts`.
+ - `GetAllIMCAssets` synchronously loads every discovered IMC — a large project
+-  will hitch when the remap UI opens.
+-- The analog capture path ignores `bAllowGamepadKeys`.
++  will hitch when the remap UI opens. Reworking discovery is tracked in
++  [docs/ROADMAP.md](docs/ROADMAP.md).
+ - There is no keyboard binding-clear gesture: right mouse click or Gamepad A
+-  clear a binding; pressing Enter (stock engine behavior) does not.
+-- No LICENSE file yet, so the repo is legally all-rights-reserved until one is
+-  added.
++  clear a binding; pressing Enter (stock engine behavior) does not. This is
++  deliberate — Enter stays free for UI navigation — but easy to change in
++  `SAdvancedInputKeySelector::OnKeyDown` if you prefer the stock behavior.
+ 
+ ## License
+ 
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
+index b22a312..ea73b86 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
+@@ -202,14 +202,16 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
+ 		return false;
+ 	}
+ 
+-	FKeySelectorDriver Drain;
+-	TestTrue(TEXT("Drain selector built"), Drain.Open(false, false));
+-	TestTrue(TEXT("Drain selector shown"), Drain.ShowInWindow());
+-	TestTrue(TEXT("Drain listen mode"), Drain.BeginListen());
+-	Drain.PumpAnalog(EKeys::Gamepad_RightY, -1.f);
+-	Drain.PumpAnalog(EKeys::Gamepad_RightY, 1.f);
+-	TestFalse(TEXT("A full swing leaves listen mode and clears analog history"), Drain.Widget->GetIsSelectingKey());
+-	Drain.Close();
++	{
++		FKeySelectorDriver Driver;
++		TestTrue(TEXT("Selector built"), Driver.Open(false, false));
++		TestTrue(TEXT("Selector shown"), Driver.ShowInWindow());
++		TestTrue(TEXT("Listen mode"), Driver.BeginListen());
++		Driver.PumpAnalog(EKeys::Gamepad_RightY, -1.f);
++		Driver.PumpAnalog(EKeys::Gamepad_RightY, 1.f);
++		TestFalse(TEXT("A full swing selects and leaves listen mode"), Driver.Widget->GetIsSelectingKey());
++		Driver.Close();
++	}
+ 
+ 	{
+ 		FKeySelectorDriver Driver;
+@@ -238,6 +240,7 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
+ 	}
+ 
+ 	{
++		// Analog gamepad keys follow bAllowGamepadKeys, like button presses.
+ 		FKeySelectorDriver Driver;
+ 		Driver.Open(false, false);
+ 		Driver.Widget->SetAllowGamepadKeys(false);
+@@ -245,11 +248,18 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
+ 		Driver.BeginListen();
+ 		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 0.f);
+ 		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 1.f);
+-		TestEqual(TEXT("Analog capture ignores bAllowGamepadKeys"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftTriggerAxis);
++		TestTrue(TEXT("Analog capture is blocked while gamepad keys are disallowed"), Driver.Widget->GetIsSelectingKey());
++
++		Driver.Widget->SetAllowGamepadKeys(true);
++		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 0.f);
++		Driver.PumpAnalog(EKeys::Gamepad_LeftTriggerAxis, 1.f);
++		TestEqual(TEXT("Analog capture works once gamepad keys are allowed"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftTriggerAxis);
++		TestFalse(TEXT("Analog selection ends listen mode"), Driver.Widget->GetIsSelectingKey());
+ 		Driver.Close();
+ 	}
+ 
+ 	{
++		// Capture history is per instance and cleared whenever listen mode ends.
+ 		FKeySelectorDriver Driver;
+ 		Driver.Open(false, false);
+ 		Driver.ShowInWindow();
+@@ -262,7 +272,8 @@ bool FSimInputKeySelectorAnalog::RunTest(const FString& Parameters)
+ 
+ 		Driver.BeginListen();
+ 		Driver.PumpAnalog(EKeys::Gamepad_LeftX, -0.1f);
+-		TestEqual(TEXT("Stale spread from a cancelled listen can still select"), Driver.Widget->GetSelectedKey().Key, EKeys::Gamepad_LeftX);
++		TestTrue(TEXT("A fresh listen session has no stale history"), Driver.Widget->GetIsSelectingKey());
++		TestFalse(TEXT("No key is selected from a stale spread"), Driver.Widget->GetSelectedKey().Key.IsValid());
+ 		Driver.Close();
+ 	}
+ 	return true;
+diff --git a/Source/SimInputDev/SimInputDevRemapWidget.cpp b/Source/SimInputDev/SimInputDevRemapWidget.cpp
+index 5f7f646..e3d4158 100644
+--- a/Source/SimInputDev/SimInputDevRemapWidget.cpp
++++ b/Source/SimInputDev/SimInputDevRemapWidget.cpp
+@@ -80,7 +80,7 @@ void USimInputDevRemapWidget::NativeOnInitialized()
+ 	AddCaptureRow(Grid, Row, TEXT("Chord"), true, false, ChordValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnChordCaptured);
+ 	AddCaptureRow(Grid, Row, TEXT("Mouse"), false, false, MouseValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnMouseCaptured);
+ 	AddCaptureRow(Grid, Row, TEXT("Gamepad button"), false, true, GamepadValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnGamepadCaptured);
+-	AddCaptureRow(Grid, Row, TEXT("Analog axis"), false, false, AnalogValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnAnalogCaptured);
++	AddCaptureRow(Grid, Row, TEXT("Analog axis"), false, true, AnalogValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnAnalogCaptured);
+ 
+ 	AddSectionTitle(Grid, Row, TEXT("Apply to player mappings"));
+ 	AddApplyRow(Grid, Row, TEXT("Jump (Boolean)"), false, JumpValue)->OnKeySelected.AddDynamic(this, &USimInputDevRemapWidget::OnJumpCaptured);
+-- 
+2.47.3
+
+
+From 7688c342e3e4e574cd2c47106d97c7b87141f865 Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:15:22 +0000
+Subject: [PATCH 4/9] InputUserPawnInterface: provide the default
+ GetInputMappingContexts implementation (D3)
+
+GetInputMappingContexts is a BlueprintNativeEvent, but the plugin never
+defined GetInputMappingContexts_Implementation. Every C++ implementer
+that did not write their own _Implementation inherited a declared but
+undefined virtual - the unresolved external only surfaced in the
+consumer's module, not here. Blueprint implementers that skipped the
+event fell through to a native body that did not exist.
+
+Define the default (empty list) in the plugin. A new bare dev pawn plus
+test coverage proves the default is reachable and links.
+
+GetInputMappingContextsPure is kept as-is for now; consolidating the two
+accessors is a breaking API change and is tracked in docs/ROADMAP.md.
+---
+ .../Source/SimInput/Private/InputUserPawnInterface.cpp | 10 ++++++++++
+ .../Private/DevTest/SimInputPawnInterfaceTests.cpp     |  6 ++++++
+ Source/SimInputDev/SimInputDevPawn.h                   |  7 +++++++
+ 3 files changed, 23 insertions(+)
+
+diff --git a/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp b/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
+index 663e8ea..afc4fc5 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
+@@ -2,3 +2,13 @@
+ 
+ 
+ #include "InputUserPawnInterface.h"
++
++// Default implementation (review D3). Without it the BlueprintNativeEvent's
++// generated virtual is declared but never defined: a C++ implementer that does
++// not override it gets an unresolved external in their own module, and a
++// Blueprint that does not implement the event falls through to a native body
++// that does not exist. Returning an empty list is a safe neutral default.
++const TArray<UInputMappingContext*> IInputUserPawnInterface::GetInputMappingContexts_Implementation() const
++{
++	return {};
++}
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
+index fe1c236..6e5febd 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
+@@ -54,6 +54,12 @@ bool FSimInputPawnInterface::RunTest(const FString& Parameters)
+ 		}
+ 	}
+ 
++	// Review D3: a pawn that does not override the event must get the interface's
++	// default implementation (empty list). Before the fix this call failed to link.
++	ASimInputDevBarePawn* Bare = NewObject<ASimInputDevBarePawn>(GetTransientPackage());
++	TestNotNull(TEXT("Bare pawn casts to the interface"), Cast<IInputUserPawnInterface>(Bare));
++	TestEqual(TEXT("Interface default returns no contexts"), Bare->GetInputMappingContexts_Implementation().Num(), 0);
++
+ 	return true;
+ }
+ 
+diff --git a/Source/SimInputDev/SimInputDevPawn.h b/Source/SimInputDev/SimInputDevPawn.h
+index a667cea..06eb8bd 100644
+--- a/Source/SimInputDev/SimInputDevPawn.h
++++ b/Source/SimInputDev/SimInputDevPawn.h
+@@ -21,3 +21,10 @@ private:
+ 	UPROPERTY()
+ 	TArray<TObjectPtr<UInputMappingContext>> AdvertisedContexts;
+ };
++
++/** Dev-host pawn that relies on the interface's default implementation. */
++UCLASS()
++class ASimInputDevBarePawn : public APawn, public IInputUserPawnInterface
++{
++	GENERATED_BODY()
++};
+-- 
+2.47.3
+
+
+From 218ac9b247befc5e509e5c8f12570f7751d358fb Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:15:22 +0000
+Subject: [PATCH 5/9] AdvancedInputKeySelector: use public style APIs, header
+ hygiene (D8, M4)
+
+D8: the constructor took its default styles from
+UE::Slate::Private::FDefaultStyleCache (Styling/DefaultStyleCache.h), an
+engine-private header that lives under SlateCore/Private. It compiled
+because UBT leaks private include paths in source builds; installed
+engines may not expose it at all and Epic can move it in any hotfix.
+Switch to the public equivalents used by the stock UInputKeySelector:
+FUMGCoreStyle at runtime and FAppStyle for editor widgets.
+
+M4: the public header included the private-side Slate header and carried
+a stale 'class SInputKeySelector;' forward declaration; the Slate class
+is now forward declared and the include stays in the .cpp. The EscapeKeys
+property carried bAllowGamepadKeys' copy-pasted comment; it now says what
+the property does.
+---
+ .../SimInput/Private/AdvancedInputKeySelector.cpp      | 10 +++++-----
+ .../Source/SimInput/Public/AdvancedInputKeySelector.h  |  5 ++---
+ 2 files changed, 7 insertions(+), 8 deletions(-)
+
+diff --git a/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp b/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
+index 3b9de00..37e1109 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
+@@ -7,7 +7,7 @@
+ #include "Widgets/DeclarativeSyntaxSupport.h"
+ #include "Slate/SAdvancedInputDisplayWidget.h"
+ #include "Internationalization/Internationalization.h"
+-#include "Styling/DefaultStyleCache.h"
++#include "Styling/AppStyle.h"
+ #include "Styling/UMGCoreStyle.h"
+ 
+ 
+@@ -15,14 +15,14 @@ UAdvancedInputKeySelector::UAdvancedInputKeySelector(const FObjectInitializer& O
+ 	: Super(ObjectInitializer)
+ {
+ 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+-		WidgetStyle = UE::Slate::Private::FDefaultStyleCache::GetRuntime().GetButtonStyle();
+-	TextStyle = UE::Slate::Private::FDefaultStyleCache::GetRuntime().GetTextBlockStyle();
++		WidgetStyle = FUMGCoreStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
++	TextStyle = FUMGCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
+ 
+ #if WITH_EDITOR 
+ 	if (IsEditorWidget())
+ 	{
+-		WidgetStyle = UE::Slate::Private::FDefaultStyleCache::GetEditor().GetButtonStyle();
+-		TextStyle = UE::Slate::Private::FDefaultStyleCache::GetEditor().GetTextBlockStyle();
++		WidgetStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
++		TextStyle = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
+ 
+ 		// The CDO isn't an editor widget and thus won't use the editor style, call post edit change to mark difference from CDO
+ 		PostEditChange();
+diff --git a/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h b/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
+index 01d309c..c010fe0 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
++++ b/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
+@@ -11,10 +11,9 @@
+ #include "Components/Widget.h"
+ #include "Styling/SlateTypes.h"
+ #include "Layout/Visibility.h"
+-#include "Slate/SAdvancedInputDisplayWidget.h"
+ #include "AdvancedInputKeySelector.generated.h"
+ 
+-class SInputKeySelector;
++class SAdvancedInputKeySelector;
+ struct FButtonStyle;
+ 
+ UCLASS()
+@@ -70,7 +69,7 @@ class SIMINPUT_API UAdvancedInputKeySelector : public UWidget
+ 		 UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter = "AllowGamepadKeys", Setter = "SetAllowGamepadKeys", BlueprintSetter = "SetAllowGamepadKeys", Category = "Key Selection")
+ 	 bool bAllowGamepadKeys;
+ 
+-	 /** When true gamepad keys are allowed in the input chord representing the selected key, otherwise they are ignored. */
++	 /** Extra keys that cancel listen mode, in addition to Escape (default: Gamepad_Special_Right, the console "Menu" button). */
+ 	 UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Key Selection")
+ 	 TArray<FKey> EscapeKeys;
+ 
+-- 
+2.47.3
+
+
+From 3ed413395e0c358d6b6d1c846db683a35fbe468d Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:17:04 +0000
+Subject: [PATCH 6/9] Cleanup: subsystem dead code, Build.cs dedupe, .gitignore
+ typo (M3, M4, M8)
+
+CustomInputSubsystem:
+- Drop the unused bIsPlayerMappable local and the commented-out
+  GetEnhancedInputUserSettings line.
+- GetAllIMCAssets' module-name extraction had unreachable /Engine and
+  /Plugins branches (the registry filter only scans /Game), and the
+  array-mismatch guard in RegisterUserSettings could not fire because
+  both arrays are appended in lockstep. Both simplified.
+- Remove the empty private: section from the header.
+
+SimInput.Build.cs: the private dependency list duplicated four entries
+of the public list and two empty include-path blocks; removed.
+
+.gitignore: '*.-uproject.DotSettings.user' never matched Rider's
+'*.uproject.DotSettings.user' because of the stray dash.
+---
+ .gitignore                                    |  2 +-
+ .../SimInput/Private/CustomInputSubsystem.cpp | 32 +++++--------------
+ .../SimInput/Public/CustomInputSubsystem.h    |  2 --
+ .../Source/SimInput/SimInput.Build.cs         | 32 +++----------------
+ 4 files changed, 13 insertions(+), 55 deletions(-)
+
+diff --git a/.gitignore b/.gitignore
+index 965475a..ec951c6 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -6,7 +6,7 @@ Intermediate/*
+ Build/*
+ Saved/*
+ DerivedDataCache/*
+-*.-uproject.DotSettings.user
++*.uproject.DotSettings.user
+ 
+ # ===== IDE / editor generated files =====
+ .vs/
+diff --git a/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp b/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
+index 0938470..3c4ba61 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
+@@ -26,7 +26,6 @@ void UCustomInputSubsystem::GetPlayerMappableActionMappingsAndCategories(TArray<
+             continue;
+ 
+         // Check if any action mapping in the IMC is player-mappable
+-        bool bIsPlayerMappable = false;
+         const TArray<FEnhancedActionKeyMapping>& Mappings = IMC->GetMappings();
+         for (const FEnhancedActionKeyMapping& Mapping : Mappings)
+         {
+@@ -48,15 +47,15 @@ void UCustomInputSubsystem::RegisterUserSettings()
+     TArray<FString> ModuleNames;
+     GetAllIMCAssets(IMCAssets, ModuleNames);
+ 
+-    // Ensure we have valid data
+-    if (IMCAssets.Num() == 0 || ModuleNames.Num() == 0 || IMCAssets.Num() != ModuleNames.Num())
++    // Ensure we have valid data. GetAllIMCAssets appends IMCs and module names in
++    // lockstep, so the arrays cannot mismatch.
++    if (IMCAssets.Num() == 0)
+     {
+-        UE_LOG(LogTemp, Warning, TEXT("No IMC assets found or arrays mismatch."));
++        UE_LOG(LogTemp, Warning, TEXT("No IMC assets found."));
+         return;
+     }
+ 
+     // Get the Enhanced Input User Settings (assuming it's tied to the local player)
+-    //UEnhancedInputUserSettings* UserSettings = GetEnhancedInputUserSettings();
+     if (!UserSettings)
+     {
+         UE_LOG(LogTemp, Error, TEXT("Failed to get Enhanced Input User Settings."));
+@@ -114,25 +113,10 @@ void UCustomInputSubsystem::GetAllIMCAssets(TArray<UInputMappingContext*>& OutIM
+         {
+             OutIMCs.Add(IMC);
+ 
+-            // Determine the module (approximation based on path)
+-            FString AssetPath = Asset.PackageName.ToString();
+-            FString ModuleName = "Unknown";
+-
+-            if (AssetPath.StartsWith("/Engine"))
+-            {
+-                ModuleName = "Engine";
+-            }
+-            else if (AssetPath.StartsWith("/Game"))
+-            {
+-                ModuleName = "Project";
+-            }
+-            else if (AssetPath.Contains("/Plugins"))
+-            {
+-                ModuleName = AssetPath.Mid(AssetPath.Find("/Plugins") + 8);
+-                ModuleName = ModuleName.Left(ModuleName.Find("/"));
+-            }
+-
+-            OutModuleNames.Add(ModuleName);
++            // The filter above restricts results to /Game, so every discovered
++            // asset is project content; the /Engine and /Plugins branches that
++            // used to live here were unreachable (review M3).
++            OutModuleNames.Add(TEXT("Project"));
+         }
+     }
+ }
+\ No newline at end of file
+diff --git a/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h b/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
+index f5606e1..1389317 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
++++ b/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
+@@ -18,6 +18,4 @@ public:
+ 
+     UFUNCTION(BlueprintCallable, Category = "Custom Input")
+     void RegisterUserSettings();
+-
+-private:
+ };
+\ No newline at end of file
+diff --git a/Plugins/SimInput/Source/SimInput/SimInput.Build.cs b/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
+index c88a8b8..1982789 100644
+--- a/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
++++ b/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
+@@ -7,42 +7,18 @@ public class SimInput : ModuleRules
+ 	public SimInput(ReadOnlyTargetRules Target) : base(Target)
+ 	{
+ 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+-		
+-		PublicIncludePaths.AddRange(
+-			new string[] {
+-			});
+-				
+-		
+-		PrivateIncludePaths.AddRange(
+-			new string[] {
+-			});
+-
+ 
+ 		PublicDependencyModuleNames.AddRange(
+ 			new string[] {
+ 				"Core",
+ 				"CoreUObject",
+ 				"Engine",
+-				"InputCore", 
+-				"EnhancedInput", 
+-				"UMG", 
+-				"Slate", 
+-				"SlateCore",
+-                "AssetRegistry"
+-			});
+-
+-
+-		PrivateDependencyModuleNames.AddRange(
+-			new string[] {
+-				"CoreUObject",
+-				"Engine",
++				"InputCore",
++				"EnhancedInput",
++				"UMG",
+ 				"Slate",
+ 				"SlateCore",
+-			});
+-
+-
+-		DynamicallyLoadedModuleNames.AddRange(
+-			new string[] {
++				"AssetRegistry"
+ 			});
+ 	}
+ }
+-- 
+2.47.3
+
+
+From 4dbdb231d1848176c1159cbc425fbad3a30b575a Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:17:49 +0000
+Subject: [PATCH 7/9] Add MIT license and real copyright headers (D5, M7)
+
+The README states the repo's purpose is consumer projects syncing
+Plugins/SimInput in, but without a LICENSE every consumer technically
+had no right to copy it. Add the MIT license the README already
+recommends (swap for Apache-2.0 etc. if preferred - one file).
+
+Replace the two template copyright notices ('Copyright Epic Games' and
+'Fill out your copyright notice...') across all plugin and dev-host
+sources with the project's own notice.
+---
+ LICENSE                                       | 21 +++++++++++++++++++
+ .../Private/AdvancedInputKeySelector.cpp      |  3 ++-
+ .../Private/Controls/DualInputControlAxis.cpp |  3 +++
+ .../DualInputControlAxisWithDetents.cpp       |  3 +++
+ .../Controls/PressInputControlAction.cpp      |  3 +++
+ .../Controls/ToggleInputControlAction.cpp     |  3 +++
+ .../SimInput/Private/CustomInputSubsystem.cpp |  3 ++-
+ .../Private/InputUserPawnInterface.cpp        |  4 ++--
+ .../Source/SimInput/Private/SimInput.cpp      |  3 ++-
+ .../SimInput/Private/SimInputUserSettings.cpp |  4 ++--
+ .../Slate/SAdvancedInputDisplayWidget.cpp     |  3 +++
+ .../Public/AdvancedInputKeySelector.h         |  3 ++-
+ .../Public/Controls/DualInputControlAxis.h    |  3 +++
+ .../DualInputControlAxisWithDetents.h         |  3 +++
+ .../Public/Controls/PressInputControlAction.h |  3 +++
+ .../Controls/ToggleInputControlAction.h       |  3 +++
+ .../SimInput/Public/CustomInputSubsystem.h    |  3 +++
+ .../SimInput/Public/InputUserPawnInterface.h  |  3 ++-
+ .../Source/SimInput/Public/SimInput.h         |  3 ++-
+ .../SimInput/Public/SimInputUserSettings.h    |  3 ++-
+ .../Slate/SAdvancedInputDisplayWidget.h       |  3 +++
+ .../Source/SimInput/SimInput.Build.cs         |  3 ++-
+ Source/SimInputDev.Target.cs                  |  3 ++-
+ .../DevTest/SimInputControlHelperTests.cpp    |  3 +++
+ .../Private/DevTest/SimInputDevSmokeTests.cpp |  3 +++
+ .../Private/DevTest/SimInputDevTestFixture.h  |  3 +++
+ .../DevTest/SimInputKeySelectorTests.cpp      |  3 +++
+ .../DevTest/SimInputPawnInterfaceTests.cpp    |  3 +++
+ .../DevTest/SimInputSubsystemTests.cpp        |  3 +++
+ .../DevTest/SimInputUserSettingsTests.cpp     |  3 +++
+ Source/SimInputDev/SimInputDev.Build.cs       |  3 ++-
+ Source/SimInputDev/SimInputDev.cpp            |  3 ++-
+ Source/SimInputDev/SimInputDev.h              |  3 ++-
+ Source/SimInputDev/SimInputDevControlDemo.cpp |  3 +++
+ Source/SimInputDev/SimInputDevControlDemo.h   |  3 +++
+ Source/SimInputDev/SimInputDevGameMode.cpp    |  3 +++
+ Source/SimInputDev/SimInputDevGameMode.h      |  3 +++
+ Source/SimInputDev/SimInputDevMappings.cpp    |  3 +++
+ Source/SimInputDev/SimInputDevMappings.h      |  3 +++
+ Source/SimInputDev/SimInputDevPawn.cpp        |  3 +++
+ Source/SimInputDev/SimInputDevPawn.h          |  3 +++
+ Source/SimInputDev/SimInputDevRemapWidget.cpp |  3 +++
+ Source/SimInputDev/SimInputDevRemapWidget.h   |  3 +++
+ Source/SimInputDevEditor.Target.cs            |  3 ++-
+ 44 files changed, 135 insertions(+), 17 deletions(-)
+ create mode 100644 LICENSE
+
+diff --git a/LICENSE b/LICENSE
+new file mode 100644
+index 0000000..85b428c
+--- /dev/null
++++ b/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2025-2026 Joshua Craymer
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp b/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
+index 37e1109..02681bd 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/AdvancedInputKeySelector.cpp
+@@ -1,4 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "AdvancedInputKeySelector.h"
+ #include "Engine/Font.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
+index 802422e..c53307a 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxis.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Controls/DualInputControlAxis.h"
+ 
+ #include "EnhancedInputComponent.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
+index c245bd5..291eceb 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/DualInputControlAxisWithDetents.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Controls/DualInputControlAxisWithDetents.h"
+ 
+ #include "EnhancedInputComponent.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
+index dd39d9b..9b5baad 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/PressInputControlAction.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Controls/PressInputControlAction.h"
+ 
+ #include "EnhancedInputComponent.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp b/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
+index 2441f4b..f4c0fa1 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Controls/ToggleInputControlAction.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Controls/ToggleInputControlAction.h"
+ 
+ #include "EnhancedInputComponent.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp b/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
+index 3c4ba61..6398cf6 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/CustomInputSubsystem.cpp
+@@ -1,4 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "CustomInputSubsystem.h"
+ #include "AssetRegistry/AssetRegistryModule.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp b/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
+index afc4fc5..ce13d2a 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/InputUserPawnInterface.cpp
+@@ -1,5 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
+-
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "InputUserPawnInterface.h"
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Private/SimInput.cpp b/Plugins/SimInput/Source/SimInput/Private/SimInput.cpp
+index 2a32104..df008a7 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/SimInput.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/SimInput.cpp
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "SimInput.h"
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Private/SimInputUserSettings.cpp b/Plugins/SimInput/Source/SimInput/Private/SimInputUserSettings.cpp
+index 5d0e75b..876f671 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/SimInputUserSettings.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/SimInputUserSettings.cpp
+@@ -1,5 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
+-
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "SimInputUserSettings.h"
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp b/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
+index 7170755..d661621 100644
+--- a/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
++++ b/Plugins/SimInput/Source/SimInput/Private/Slate/SAdvancedInputDisplayWidget.cpp
+@@ -1,4 +1,7 @@
+ 
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Slate/SAdvancedInputDisplayWidget.h"
+ #include "Widgets/Text/STextBlock.h"
+ #include "Widgets/Input/SButton.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h b/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
+index c010fe0..0480c8f 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
++++ b/Plugins/SimInput/Source/SimInput/Public/AdvancedInputKeySelector.h
+@@ -1,4 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #pragma once
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
+index a91484b..4ec2aad 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxis.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
+index 6584394..42ee749 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/DualInputControlAxisWithDetents.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h b/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
+index 52063f4..e4f92d1 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/PressInputControlAction.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h b/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
+index 925ed03..0910266 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Controls/ToggleInputControlAction.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h b/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
+index 1389317..bdc3e03 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
++++ b/Plugins/SimInput/Source/SimInput/Public/CustomInputSubsystem.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/Public/InputUserPawnInterface.h b/Plugins/SimInput/Source/SimInput/Public/InputUserPawnInterface.h
+index 8d42d6c..f4d9b73 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/InputUserPawnInterface.h
++++ b/Plugins/SimInput/Source/SimInput/Public/InputUserPawnInterface.h
+@@ -1,4 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #pragma once
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Public/SimInput.h b/Plugins/SimInput/Source/SimInput/Public/SimInput.h
+index 029b793..15fce3a 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/SimInput.h
++++ b/Plugins/SimInput/Source/SimInput/Public/SimInput.h
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #pragma once
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Public/SimInputUserSettings.h b/Plugins/SimInput/Source/SimInput/Public/SimInputUserSettings.h
+index fcb3313..2d34000 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/SimInputUserSettings.h
++++ b/Plugins/SimInput/Source/SimInput/Public/SimInputUserSettings.h
+@@ -1,4 +1,5 @@
+-// Fill out your copyright notice in the Description page of Project Settings.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #pragma once
+ 
+diff --git a/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h b/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
+index c2cb322..54b9eaf 100644
+--- a/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
++++ b/Plugins/SimInput/Source/SimInput/Public/Slate/SAdvancedInputDisplayWidget.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Plugins/SimInput/Source/SimInput/SimInput.Build.cs b/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
+index 1982789..434078c 100644
+--- a/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
++++ b/Plugins/SimInput/Source/SimInput/SimInput.Build.cs
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ using UnrealBuildTool;
+ 
+diff --git a/Source/SimInputDev.Target.cs b/Source/SimInputDev.Target.cs
+index 838ad41..ac32d3c 100644
+--- a/Source/SimInputDev.Target.cs
++++ b/Source/SimInputDev.Target.cs
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ using UnrealBuildTool;
+ using System.Collections.Generic;
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+index 66090a4..91e0ef3 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputControlHelperTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Misc/AutomationTest.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputDevSmokeTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputDevSmokeTests.cpp
+index ea26389..e795ee1 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputDevSmokeTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputDevSmokeTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Misc/AutomationTest.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputDevTestFixture.h b/Source/SimInputDev/Private/DevTest/SimInputDevTestFixture.h
+index 9106659..18e7999 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputDevTestFixture.h
++++ b/Source/SimInputDev/Private/DevTest/SimInputDevTestFixture.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "Misc/AutomationTest.h"
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
+index ea73b86..e5b9aea 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputKeySelectorTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Misc/AutomationTest.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
+index 6e5febd..b28b096 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputPawnInterfaceTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "Misc/AutomationTest.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputSubsystemTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputSubsystemTests.cpp
+index 01c7f0e..1708ba4 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputSubsystemTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputSubsystemTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevTestFixture.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/Private/DevTest/SimInputUserSettingsTests.cpp b/Source/SimInputDev/Private/DevTest/SimInputUserSettingsTests.cpp
+index f8281c6..9444bcd 100644
+--- a/Source/SimInputDev/Private/DevTest/SimInputUserSettingsTests.cpp
++++ b/Source/SimInputDev/Private/DevTest/SimInputUserSettingsTests.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevTestFixture.h"
+ 
+ #if WITH_DEV_AUTOMATION_TESTS
+diff --git a/Source/SimInputDev/SimInputDev.Build.cs b/Source/SimInputDev/SimInputDev.Build.cs
+index 485bd50..1ee3780 100644
+--- a/Source/SimInputDev/SimInputDev.Build.cs
++++ b/Source/SimInputDev/SimInputDev.Build.cs
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ using UnrealBuildTool;
+ 
+diff --git a/Source/SimInputDev/SimInputDev.cpp b/Source/SimInputDev/SimInputDev.cpp
+index 4c583e6..a07d5ec 100644
+--- a/Source/SimInputDev/SimInputDev.cpp
++++ b/Source/SimInputDev/SimInputDev.cpp
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #include "SimInputDev.h"
+ #include "Modules/ModuleManager.h"
+diff --git a/Source/SimInputDev/SimInputDev.h b/Source/SimInputDev/SimInputDev.h
+index ddbf2e2..2b925d0 100644
+--- a/Source/SimInputDev/SimInputDev.h
++++ b/Source/SimInputDev/SimInputDev.h
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ #pragma once
+ 
+diff --git a/Source/SimInputDev/SimInputDevControlDemo.cpp b/Source/SimInputDev/SimInputDevControlDemo.cpp
+index 1626c48..62a4bbf 100644
+--- a/Source/SimInputDev/SimInputDevControlDemo.cpp
++++ b/Source/SimInputDev/SimInputDevControlDemo.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevControlDemo.h"
+ 
+ #include "EnhancedInputComponent.h"
+diff --git a/Source/SimInputDev/SimInputDevControlDemo.h b/Source/SimInputDev/SimInputDevControlDemo.h
+index 66b031f..971b752 100644
+--- a/Source/SimInputDev/SimInputDevControlDemo.h
++++ b/Source/SimInputDev/SimInputDevControlDemo.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Source/SimInputDev/SimInputDevGameMode.cpp b/Source/SimInputDev/SimInputDevGameMode.cpp
+index 3a464f4..67047be 100644
+--- a/Source/SimInputDev/SimInputDevGameMode.cpp
++++ b/Source/SimInputDev/SimInputDevGameMode.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevGameMode.h"
+ 
+ #include "Components/StaticMeshComponent.h"
+diff --git a/Source/SimInputDev/SimInputDevGameMode.h b/Source/SimInputDev/SimInputDevGameMode.h
+index 5111363..35267f6 100644
+--- a/Source/SimInputDev/SimInputDevGameMode.h
++++ b/Source/SimInputDev/SimInputDevGameMode.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Source/SimInputDev/SimInputDevMappings.cpp b/Source/SimInputDev/SimInputDevMappings.cpp
+index 5094be8..89aaaa8 100644
+--- a/Source/SimInputDev/SimInputDevMappings.cpp
++++ b/Source/SimInputDev/SimInputDevMappings.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevMappings.h"
+ 
+ #include "AssetRegistry/AssetRegistryModule.h"
+diff --git a/Source/SimInputDev/SimInputDevMappings.h b/Source/SimInputDev/SimInputDevMappings.h
+index 5a59ea7..9527f6c 100644
+--- a/Source/SimInputDev/SimInputDevMappings.h
++++ b/Source/SimInputDev/SimInputDevMappings.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Source/SimInputDev/SimInputDevPawn.cpp b/Source/SimInputDev/SimInputDevPawn.cpp
+index 024ac45..c8e8167 100644
+--- a/Source/SimInputDev/SimInputDevPawn.cpp
++++ b/Source/SimInputDev/SimInputDevPawn.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevPawn.h"
+ 
+ void ASimInputDevPawn::SetAdvertisedContexts(TArray<UInputMappingContext*> InContexts)
+diff --git a/Source/SimInputDev/SimInputDevPawn.h b/Source/SimInputDev/SimInputDevPawn.h
+index 06eb8bd..fa7cf01 100644
+--- a/Source/SimInputDev/SimInputDevPawn.h
++++ b/Source/SimInputDev/SimInputDevPawn.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Source/SimInputDev/SimInputDevRemapWidget.cpp b/Source/SimInputDev/SimInputDevRemapWidget.cpp
+index e3d4158..0ebf11e 100644
+--- a/Source/SimInputDev/SimInputDevRemapWidget.cpp
++++ b/Source/SimInputDev/SimInputDevRemapWidget.cpp
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #include "SimInputDevRemapWidget.h"
+ 
+ #include "AdvancedInputKeySelector.h"
+diff --git a/Source/SimInputDev/SimInputDevRemapWidget.h b/Source/SimInputDev/SimInputDevRemapWidget.h
+index ada3e6a..c1bcbcf 100644
+--- a/Source/SimInputDev/SimInputDevRemapWidget.h
++++ b/Source/SimInputDev/SimInputDevRemapWidget.h
+@@ -1,3 +1,6 @@
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
++
+ #pragma once
+ 
+ #include "CoreMinimal.h"
+diff --git a/Source/SimInputDevEditor.Target.cs b/Source/SimInputDevEditor.Target.cs
+index bc77abc..c44e580 100644
+--- a/Source/SimInputDevEditor.Target.cs
++++ b/Source/SimInputDevEditor.Target.cs
+@@ -1,4 +1,5 @@
+-// Copyright Epic Games, Inc. All Rights Reserved.
++// Copyright (c) 2025-2026 Joshua Craymer
++// SPDX-License-Identifier: MIT
+ 
+ using UnrealBuildTool;
+ using System.Collections.Generic;
+-- 
+2.47.3
+
+
+From 143f1d6e5032111eedb25d0da4c3b6878b25b733 Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:18:06 +0000
+Subject: [PATCH 8/9] Split the dev host: plain SimInputDev.uproject +
+ agent-tooling variant (N6)
+
+SimInputDev.uproject committed the engine's experimental MCP/editor
+toolset plugins (MCPClientToolset, ModelContextProtocol, AllToolsets,
+...), so anyone opening the public dev host silently enabled a local
+MCP server stack they did not opt into. That list is also version
+fragile.
+
+- SimInputDev.uproject now enables only SimInput and EnhancedInput -
+  what the host actually builds against.
+- SimInputDev.Agent.uproject keeps the full toolset list for
+  editor-driving/agent workflows. Same Source and Config, so both open
+  the same project.
+---
+ SimInputDev.Agent.uproject | 63 ++++++++++++++++++++++++++++++++++++++
+ SimInputDev.uproject       | 42 +------------------------
+ 2 files changed, 64 insertions(+), 41 deletions(-)
+ create mode 100644 SimInputDev.Agent.uproject
+
+diff --git a/SimInputDev.Agent.uproject b/SimInputDev.Agent.uproject
+new file mode 100644
+index 0000000..9998d5a
+--- /dev/null
++++ b/SimInputDev.Agent.uproject
+@@ -0,0 +1,63 @@
++{
++	"FileVersion": 3,
++	"EngineAssociation": "5.8",
++	"Category": "",
++	"Description": "Agent-tooling variant of the SimInputDev host: same Source and Config as\nSimInputDev.uproject, but with the engine's MCP/editor toolset plugins enabled.\nOpen this one when driving the editor through MCP or agent tooling; open\nSimInputDev.uproject for plain development and CI builds.",
++	"Modules": [
++		{
++			"Name": "SimInputDev",
++			"Type": "Runtime",
++			"LoadingPhase": "Default"
++		}
++	],
++	"Plugins": [
++		{
++			"Name": "SimInput",
++			"Enabled": true
++		},
++		{
++			"Name": "EnhancedInput",
++			"Enabled": true
++		},
++		{
++			"Name": "MCPClientToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "ModelContextProtocol",
++			"Enabled": true
++		},
++		{
++			"Name": "AllToolsets",
++			"Enabled": true
++		},
++		{
++			"Name": "AutomationTestToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "ConfigSettingsToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "ControlFlows",
++			"Enabled": true
++		},
++		{
++			"Name": "EditorToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "GameFeaturesToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "GameplayTagsToolset",
++			"Enabled": true
++		},
++		{
++			"Name": "RawInput",
++			"Enabled": true
++		}
++	]
++}
+diff --git a/SimInputDev.uproject b/SimInputDev.uproject
+index b11f69a..7fbe5c4 100644
+--- a/SimInputDev.uproject
++++ b/SimInputDev.uproject
+@@ -18,46 +18,6 @@
+ 		{
+ 			"Name": "EnhancedInput",
+ 			"Enabled": true
+-		},
+-		{
+-			"Name": "MCPClientToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "ModelContextProtocol",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "AllToolsets",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "AutomationTestToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "ConfigSettingsToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "ControlFlows",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "EditorToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "GameFeaturesToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "GameplayTagsToolset",
+-			"Enabled": true
+-		},
+-		{
+-			"Name": "RawInput",
+-			"Enabled": true
+ 		}
+ 	]
+-}
+\ No newline at end of file
++}
+-- 
+2.47.3
+
+
+From b60740305dc964cbb199f585f2cc1b798bbed4cd Mon Sep 17 00:00:00 2001
+From: SimInput Review Pass <review@siminput.local>
+Date: Sat, 5 Dec 2026 23:19:28 +0000
+Subject: [PATCH 9/9] Docs: roadmap, second code-review pass, README updates
+
+- docs/ROADMAP.md: the feature recommendations from the second review,
+  prioritized (key-conflict detection, reset-to-default, async scoped
+  discovery, Blueprint control binder, analog polish, second binding
+  slot, gamepad navigation, profile import/export, CI) plus the
+  deferred refactors R1-R5 with implementation sketches.
+- docs/CODE_REVIEW.md: second-pass findings (N1-N8), the status of
+  every first-pass finding after the fix series, and what to expect
+  from the automation suite when testing the patch.
+- README: MIT license section, roadmap links, and the
+  SimInputDev.Agent.uproject split documented in the build section.
+---
+ README.md           |  17 +++---
+ docs/CODE_REVIEW.md |  64 +++++++++++++++++++++
+ docs/ROADMAP.md     | 136 ++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 210 insertions(+), 7 deletions(-)
+ create mode 100644 docs/ROADMAP.md
+
+diff --git a/README.md b/README.md
+index 7ad381f..f7bf2e2 100644
+--- a/README.md
++++ b/README.md
+@@ -162,14 +162,19 @@ or `FToggleInputControlAction` from SimAircraft redirect to these types. See
+ 
+ ## Building the dev host
+ 
++Open `SimInputDev.uproject` in the editor, or build from the command line
++(replace `UE_ROOT` with your engine install):
++
+ ```bat
+ set UE_ROOT=E:\Unreal\UE_5.8
+ "%UE_ROOT%\Engine\Build\BatchFiles\Build.bat" SimInputDevEditor Win64 Development ^
+   -project="%CD%\SimInputDev.uproject" -WaitMutex
+ ```
+ 
+-Adjust `UE_ROOT` to your engine install. Opening `SimInputDev.uproject` in the
+-editor and letting it compile also works.
++`SimInputDev.Agent.uproject` is the same project with the engine's
++MCP/editor toolset plugins enabled — open that one when driving the editor
++through agent tooling; the plain `.uproject` is what CI and contributors
++should use.
+ 
+ ## Running tests
+ 
+@@ -204,7 +209,8 @@ The helper rows read keys that are not used by the default pawn:
+ ## Known limitations
+ 
+ These are the ones most likely to bite — the full list with file/line references
+-and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
++and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md), and planned
++work is tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+ 
+ - IMC discovery scans `/Game` only. Mapping contexts inside plugin content
+   folders are not found; register those via `DefaultContexts`.
+@@ -218,7 +224,4 @@ and suggested fixes is in [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
+ 
+ ## License
+ 
+-Not yet declared. Everything committed here defaults to all rights reserved,
+-which conflicts with the repo's purpose (consumer projects syncing the plugin
+-in). Adding a permissive license (e.g. MIT) is strongly recommended — see the
+-review doc.
++Distributed under the MIT License — see [LICENSE](LICENSE).
+diff --git a/docs/CODE_REVIEW.md b/docs/CODE_REVIEW.md
+index 451a71c..0837a27 100644
+--- a/docs/CODE_REVIEW.md
++++ b/docs/CODE_REVIEW.md
+@@ -413,3 +413,67 @@ jobs:
+ - Escape keys and analog capture are genuine gaps in stock UMG, solved here.
+ - The dev-host pattern (tests live outside the plugin) is exactly how a plugin
+   repo should be laid out.
++
++---
++
++# Second pass — 2026-12-06 (commit `7846f5b`)
++
++- **Scope:** everything added since the first review — the four control
++  helpers, the PIE remap harness, the automation suite — plus a re-check of
++  every first-pass finding.
++- **Outcome:** the fixable findings went into the `review-fixes` patch series
++  (nine commits). The structural work is documented in
++  [docs/ROADMAP.md](ROADMAP.md) instead, because it needs design decisions
++  rather than mechanical fixes.
++
++## New findings (and their resolution)
++
++| ID | Finding | Resolution |
++|----|---------|------------|
++| N1 | The slew integrator (`FDualInputControlAxis`) never reset `LastActionTime` when the press ended, so the first tick of the *next* press applied the whole gap between presses as one step — a 5 s pause with a 2 s `FullChangeDurationSec` slammed the value into the clamp | **Fixed**: reset on `Completed`/`Canceled`, per-tick delta clamped to 0.25 s; regression test added |
++| N2 | The control helpers are USTRUCTs that own input bindings and `Disconnect()` in their destructor — copying/moving one (e.g. growing a `UPROPERTY` array containing them) silently removes its bindings | **Deferred to ROADMAP R3/R4** (shared binding state or a binder component); the safe interim contract is "connect once, never copy after" |
++| N3 | The analog live preview was dead code: the text block's `Text` is a bound attribute, which shadows `SetText` | **Fixed**: preview flows through `AnalogPreviewText` and the `GetSelectedKeyText` getter |
++| N4 | `Press`/`Toggle`/`Detents` never handled `ETriggerEvent::Canceled` — cancellable triggers (hold released early, broken chords) left them stuck held / swallowed the next press | **Fixed**: `Canceled` bound alongside `Completed` (no automation possible — the injection API always completes actions; noted in the test) |
++| N5 | Two characterization tests enshrined the D2/F3 bugs, including a "drain" driver that existed purely to work around the shared static map | **Fixed with the bugs**: tests inverted, drain driver deleted |
++| N6 | `SimInputDev.uproject` committed the engine's MCP/agent toolset plugins, so the public dev host silently ran an MCP stack | **Fixed**: uproject split into plain + `SimInputDev.Agent.uproject` |
++| N7 | `DefaultContexts` remains C++-only, call-site-less, and hard-referenced | **Deferred to ROADMAP** (soft refs + `Initialize` override + BP exposure) |
++| N8 | `FDualInputControlAxisWithDetents.FinalValue` was editable although the first axis event overwrites it; dead `LastAxisValue` members; silent `Detents < 2` rewrite; duplicated private deps in `SimInput.Build.cs` | **Fixed** |
++
++## First-pass findings — status after the fix series
++
++| ID | Status |
++|----|--------|
++| D1 (`UserSettings` null deref) | Fixed before this pass (verified, tested) |
++| D2 (shared `static AxisMap`) | **Fixed** — per-instance member, reset on every listen-mode exit |
++| D3 (missing `_Implementation`) | **Fixed** — default implementation shipped; `GetInputMappingContextsPure` consolidation deferred (R5, breaking) |
++| D4 (missing `SIMINPUT_API`) | Fixed before this pass (verified) |
++| D5 (no LICENSE) | **Fixed** — MIT added; swap the file if another license is preferred |
++| D6/D7 (blocking, unscoped discovery) | Open — deferred to ROADMAP feature 3 / R1 |
++| D8 (engine-private `DefaultStyleCache.h`) | **Fixed** — `FUMGCoreStyle` / `FAppStyle` |
++| M1 (focus hardcode) | **Fixed** — returns `bIsFocusable` |
++| M2 (append semantics) | Kept as intended behavior — now asserted by `SimInput.Subsystem.GetAllAppends` and documented on the node |
++| M3 (dead branches, unreachable guard) | **Fixed** |
++| M4 (cruft: stale comment, unused fwd decl, private include from public header, commented-out line, unused local) | **Fixed** (the `SAdvancedInputDisplayWidget.*` file rename deliberately deferred — breaking include churn) |
++| M5 (function name promises categories) | Open — deferred (breaking rename, ROADMAP) |
++| M6 (`abs()`, commented debug code) | **Fixed** |
++| M7 (template copyright headers) | **Fixed** — project headers + MIT |
++| M8 (`.gitignore` typo) | **Fixed** |
++| M9 (`RegisterDefaultContexts` details) | Null check fixed earlier; soft refs and auto-call deferred (N7) |
++| M10 (test coverage) | Addressed earlier — the suite now covers subsystem, settings, pawn interface, key capture, and the helpers |
++| F2 (Enter does not clear) | Documented as deliberate (Enter stays free for UI navigation) in the README |
++| F3 (analog ignores `bAllowGamepadKeys`) | **Fixed** — gamepad analog keys follow the filter; harness row updated |
++| F4–F7 | No action (headline features / already documented) |
++
++## Testing the fix series
++
++Apply the patch on top of `7846f5b`, build the dev host, and run
++`Automation RunTests SimInput`. Compared to `main`, expect:
++
++- `SimInput.ControlHelpers` — binding count is now 4; new "re-press after a
++  gap" assertion.
++- `SimInput.KeySelector.Analog` — the drain driver is gone; the stale-history
++  and `bAllowGamepadKeys` assertions are inverted (they now assert the fixed
++  behavior).
++- `SimInput.PawnInterface.ReturnsContexts` — new default-implementation
++  assertions via `ASimInputDevBarePawn`.
++- Everything else unchanged.
+diff --git a/docs/ROADMAP.md b/docs/ROADMAP.md
+new file mode 100644
+index 0000000..f18a4be
+--- /dev/null
++++ b/docs/ROADMAP.md
+@@ -0,0 +1,136 @@
++# SimInput roadmap
++
++Last updated 2026-12-06 after the second code-review pass
++([docs/CODE_REVIEW.md](CODE_REVIEW.md)); the fixes from that pass live in the
++review-fix patch series. Items below are ordered by expected value to consumer
++projects, not by effort.
++
++## Near term
++
++### 1. Key-conflict detection in the remap UI
++
++The biggest gap between this remap UI and a shipped game's. Today a captured
++key silently displaces or duplicates another binding; users only find out in
++gameplay.
++
++- Add `UCustomInputSubsystem::FindMappingsForKey(FKey)` — scan the registered
++  (and remapped) player-mappable rows for other mappings already using the key.
++  The data is already reachable through
++  `GetPlayerMappableActionMappingsAndCategories` / `FindMappingsInRow`.
++- Surface it in `UAdvancedInputKeySelector` (or the row widget) as a
++  "used by X" badge plus `OnKeyConflict` event when the captured key is taken.
++- Offer the two standard resolutions: *unbind the other mapping* or *swap the
++  two keys*.
++
++### 2. Reset to default (per row and global)
++
++The engine API already exists — `UEnhancedInputUserSettings::ResetAllPlayerKeysInRow`
++resets one row and `UnmapPlayerKey` clears a slot — but nothing in the shipped
++widgets exposes it.
++
++- Add a small reset button per row and a "Reset all" button to
++  `WBP_InputRemappingMenu`.
++- The dev harness is the right place to prove the flow: reset a remapped Jump
++  back to SpaceBar and assert the row refreshes.
++
++### 3. Scoped, async IMC discovery
++
++`GetAllIMCAssets` does a registry-wide `/Game` sweep and a blocking
++`Asset.GetAsset()` load of every hit on every call (both public functions
++re-enter it). Large projects hitch when the remap menu opens, and everything
++found is registered into the player profile, wanted or not.
++
++- Extract discovery into `FSimInputImcDiscovery`: a cached `FAssetData` list,
++  an async load path via `FStreamableManager`, and an `OnDiscoveryComplete`
++  delegate.
++- Drive the search roots from config so projects can scope it
++  (`+SearchPaths=/Game/Input`), making `DefaultContexts` the explicit path and
++  auto-discovery opt-in.
++- The subsystem keeps its BlueprintCallable API as a façade and gains an async
++  flavor. Discovery becomes unit-testable without a local player.
++
++### 4. Blueprint-facing control binder component
++
++The control helpers are C++-only (`TFunction` callbacks), and as USTRUCTs that
++own input bindings they are dangerous to copy or store in arrays after
++`Connect` (see N2 in the review).
++
++- Add `USimInputControlBinderComponent`: an `UActorComponent` exposing the four
++  helpers as `UPROPERTY` config and `Connect`-style BlueprintCallable functions
++  backed by dynamic multicast delegates (`FOnControlValueChanged(float)`,
++  `FOnControlToggled()`, ...).
++- The component owns the binding lifetime (disconnect in `EndPlay` /
++  `OnUnregister`), which also fixes the copy-semantics hazard: the structs
++  become plain data.
++- Ship ready-made editor-configurable rows (throttle with slew, flap detents,
++  gear toggle) so sim projects can bind without C++.
++
++### 5. Analog capture polish
++
++- Expose the selection threshold (`AnalogSelectionThreshold`, currently the
++  hardcoded 0.3 spread) as an editable property on `UAdvancedInputKeySelector`.
++- Optional per-axis dead-zone handling during capture so a drifting stick
++  cannot poison the min/max history.
++- Optionally show the live spread as a progress fill while listening (the old
++  `ProgressBar` comment sketched this).
++
++## Later
++
++### 6. Second binding slot in the UI
++
++The engine supports `EPlayerMappableKeySlot::First` and `Second`; the shipped
++widgets only expose First. Add a second selector per row (and apply both slots
++in the save/apply path).
++
++### 7. Gamepad navigation for the shipped menu
++
++The Blueprint menu is currently mouse-driven: no focus path, no analog-stick
++navigation, no console-friendly clear/back affordances. Needs a focusable
++chain, "press A to rebind / hold X to clear" handling, and the
++`EscapeKeys`/Face-Button gestures already implemented in the selector.
++
++### 8. Profile import/export
++
++Serialize the `USimInputUserSettings` profile to a user-visible file next to
++the save slot. Cheap to build on the existing `SaveGameToSlot` plumbing and
++very useful for support ("send me your input profile").
++
++### 9. Continuous integration
++
++Even a build-only job on a self-hosted Windows runner with UE 5.8 installed
++would have caught the D4-class issues (missing `SIMINPUT_API`) on a clean
++checkout; a follow-up job can run the `SimInput.*` automation suite headless.
++A starter workflow is sketched in [CODE_REVIEW.md](CODE_REVIEW.md).
++
++## Deferred refactors
++
++These are behavior-preserving cleanups that did not fit the fix patch. Each is
++safe to do independently.
++
++- **R1 — extract IMC discovery** from `UCustomInputSubsystem` (see feature 3;
++  fixes D6/D7 from the first review).
++- **R2 — extract the analog-capture tracker** (`FAnalogCaptureTracker` with
++  `Push(Key, Value)`, `BestKey()`, `Spread()`) out of
++  `SAdvancedInputKeySelector::OnAnalogValueChanged`. The Slate widget only
++  routes events; the spread logic gets direct unit tests.
++- **R3 — shared binding-scope helper** for the four control structs ("bind N
++  handles, remove them all once") to remove the `Connect`/`Disconnect`
++  boilerplate.
++- **R4 — the binder component** (see feature 4) is also the N2 fix.
++- **R5 — unify the pawn interface contract:** keep the `BlueprintNativeEvent`,
++  drop `GetInputMappingContextsPure` now that a default `_Implementation`
++  exists. Breaking for the dev pawn and the tests only; update both.
++- **Rename `SAdvancedInputDisplayWidget.*` to `SAdvancedInputKeySelector.*`**
++  to match the class it contains, and consider renaming
++  `UCustomInputSubsystem` to `USimInputSubsystem` (ship
++  `+ClassRedirects=(OldName="/Script/SimInput.CustomInputSubsystem",NewName="/Script/SimInput.SimInputSubsystem")`
++  in `Config/DefaultSimInput.ini` like the EnhancedInputTools rename).
++  Deliberately not done in the fix patch: both break consumer include paths
++  and saved Blueprints mid-stream.
++- **`GetPlayerMappableActionMappingsAndCategories`** still promises categories
++  it does not return (first review M5); rename to
++  `GetPlayerMappableActionKeyRows` in the same breaking-change window.
++- **`USimInputUserSettings`:** make `DefaultContexts` soft references
++  (`TSoftObjectPtr`) so listed contexts stay unloaded until needed, call
++  `RegisterDefaultContexts` automatically from an `Initialize` override, and
++  expose it to Blueprint (first review M9 / second review N7).
+-- 
+2.47.3
+

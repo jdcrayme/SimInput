@@ -1,4 +1,7 @@
 
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Slate/SAdvancedInputDisplayWidget.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SButton.h"
@@ -39,6 +42,12 @@ FText SAdvancedInputKeySelector::GetSelectedKeyText() const
 {
 	if (bIsSelectingKey)
 	{
+		// While capturing an analog axis, preview the current best-guess key
+		// instead of the static "..." placeholder.
+		if (!AnalogPreviewText.IsEmpty())
+		{
+			return AnalogPreviewText;
+		}
 		return KeySelectionText;
 	}
 	else if (SelectedKey.IsSet())
@@ -123,6 +132,14 @@ void SAdvancedInputKeySelector::SetIsSelectingKey(bool bInIsSelectingKey)
 	if (bIsSelectingKey != bInIsSelectingKey)
 	{
 		bIsSelectingKey = bInIsSelectingKey;
+		if (!bIsSelectingKey)
+		{
+			// Every exit path (selection, Escape, focus loss, mouse click)
+			// clears the analog capture history so a stale spread can never
+			// leak into the next listen session.
+			AxisMap.Reset();
+			AnalogPreviewText = FText::GetEmpty();
+		}
 		// Prevents certain inputs from being consumed by the button
 		if (Button.IsValid())
 		{
@@ -139,54 +156,52 @@ bool SAdvancedInputKeySelector::IsEscapeKey(const FKey& InKey) const
 
 FReply SAdvancedInputKeySelector::OnAnalogValueChanged(const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent)
 {
-	if (!bIsSelectingKey)
+	// Gamepad analog keys follow the same bAllowGamepadKeys filter as button presses.
+	if (!bIsSelectingKey || (InAnalogInputEvent.GetKey().IsGamepadKey() && !bAllowGamepadKeys))
+	{
 		return FReply::Unhandled();
-
-	/** Map of axis so that we can see which has moved more **/
-	static TMap<FKey, FVector> AxisMap;
-	auto eventKey = InAnalogInputEvent.GetKey();
-	auto eventVal = InAnalogInputEvent.GetAnalogValue();
-
-	if (AxisMap.Contains(eventKey))
-	{
-		AxisMap[eventKey].X = eventVal;
-		AxisMap[eventKey].Y = AxisMap[eventKey].Y < eventVal ? AxisMap[eventKey].Y : eventVal;
-		AxisMap[eventKey].Z = AxisMap[eventKey].Z > eventVal ? AxisMap[eventKey].Z : eventVal;
-
-		//UE_LOG(LogTemp, Warning, TEXT("%s: %f (%f,%f)"), *eventKey.ToString(), AxisMap[eventKey].X, AxisMap[eventKey].Y, AxisMap[eventKey].Z);
-	}
-	else {
-
-		//UE_LOG(LogTemp, Warning, TEXT("Added: %s %f"), *eventKey.ToString(), eventVal);
-		AxisMap.Add(eventKey, { eventVal, eventVal, eventVal });
 	}
 
-	FKey bestGuessKey;
-	float bestGuessVal = 0;
-	for (auto val : AxisMap)
-	{
-		auto spread = abs(val.Value.Y - val.Value.Z);
+	// Map of axis excursions so we can see which axis has moved the most.
+	const FKey EventKey = InAnalogInputEvent.GetKey();
+	const float EventValue = InAnalogInputEvent.GetAnalogValue();
 
-		if (spread > bestGuessVal)
+	if (FVector* AxisState = AxisMap.Find(EventKey))
+	{
+		AxisState->X = EventValue;                                   // current
+		AxisState->Y = FMath::Min(AxisState->Y, EventValue); // min
+		AxisState->Z = FMath::Max(AxisState->Z, EventValue); // max
+	}
+	else
+	{
+		AxisMap.Add(EventKey, FVector(EventValue, EventValue, EventValue));
+	}
+
+	FKey BestGuessKey;
+	float BestGuessSpread = 0.0f;
+	for (const TPair<FKey, FVector>& Axis : AxisMap)
+	{
+		const float Spread = FMath::Abs(Axis.Value.Y - Axis.Value.Z);
+		if (Spread > BestGuessSpread)
 		{
-			bestGuessVal = spread;
-			bestGuessKey = val.Key;
+			BestGuessSpread = Spread;
+			BestGuessKey = Axis.Key;
 		}
 	}
 
-	if (bestGuessVal > 0.3) {
-		SelectKey(bestGuessKey, false, false, false, false);
-		SetIsSelectingKey(false);
-		AxisMap.Empty();
+	if (BestGuessSpread > 0.3f)
+	{
+		SelectKey(BestGuessKey, false, false, false, false);
+		SetIsSelectingKey(false); // Also clears AxisMap and the preview text.
+		return FReply::Handled();
 	}
 
-	if (bestGuessVal > 0)
+	if (BestGuessSpread > 0.0f)
 	{
-		if (TextBlock.IsValid())
-			TextBlock->SetText(FText::FromString(FString::Printf(TEXT("%s"), *bestGuessKey.ToString())));
-
-		//if (AxisMap.Contains(bestGuessKey) && ProgressBar.IsValid())
-		//	ProgressBar->SetPercent(AxisMap[bestGuessKey].X);
+		// Live preview of the current best guess. The text block's text is a
+		// bound attribute (GetSelectedKeyText), so the preview has to go
+		// through that getter - a direct SetText would be shadowed by it.
+		AnalogPreviewText = FText::FromString(BestGuessKey.ToString());
 	}
 
 	return FReply::Handled();

@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -53,6 +56,13 @@ bool FSimInputPawnInterface::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Event context"), Parms.ReturnValue[0], Context);
 		}
 	}
+
+	// Review D3: a pawn that does not override the event must get the interface's
+	// default implementation (empty list). Before the fix this call failed to link.
+	ASimInputDevBarePawn* Bare = NewObject<ASimInputDevBarePawn>(GetTransientPackage());
+	TestNotNull(TEXT("Bare pawn casts to the interface"), Cast<IInputUserPawnInterface>(Bare));
+	TestEqual(TEXT("Interface default returns no contexts"), Bare->GetInputMappingContexts_Implementation().Num(), 0);
+	TestEqual(TEXT("Pure accessor default returns no contexts"), Bare->GetInputMappingContextsPure().Num(), 0);
 
 	return true;
 }

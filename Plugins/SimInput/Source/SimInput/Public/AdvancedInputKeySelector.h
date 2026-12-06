@@ -1,4 +1,5 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -11,10 +12,9 @@
 #include "Components/Widget.h"
 #include "Styling/SlateTypes.h"
 #include "Layout/Visibility.h"
-#include "Slate/SAdvancedInputDisplayWidget.h"
 #include "AdvancedInputKeySelector.generated.h"
 
-class SInputKeySelector;
+class SAdvancedInputKeySelector;
 struct FButtonStyle;
 
 UCLASS()
@@ -70,7 +70,7 @@ class SIMINPUT_API UAdvancedInputKeySelector : public UWidget
 		 UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter = "AllowGamepadKeys", Setter = "SetAllowGamepadKeys", BlueprintSetter = "SetAllowGamepadKeys", Category = "Key Selection")
 	 bool bAllowGamepadKeys;
 
-	 /** When true gamepad keys are allowed in the input chord representing the selected key, otherwise they are ignored. */
+	 /** Extra keys that cancel listen mode, in addition to Escape (default: Gamepad_Special_Right, the console "Menu" button). */
 	 UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Key Selection")
 	 TArray<FKey> EscapeKeys;
 

@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Controls/ToggleInputControlAction.h"
 
 #include "EnhancedInputComponent.h"
@@ -33,6 +36,15 @@ void FToggleInputControlAction::Connect(TWeakObjectPtr<UEnhancedInputComponent> 
 		{
 			bActionStarted = false;
 		});
+
+	// Canceled presses (chord broken mid-hold, hold trigger released early,
+	// ...) never fire Completed. Rearm without toggling: the gesture did not
+	// finish, so it must not count as a tap.
+	ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
+		[this](const FInputActionValue& Value)
+		{
+			bActionStarted = false;
+		});
 }
 
 void FToggleInputControlAction::Disconnect()
@@ -47,10 +59,15 @@ void FToggleInputControlAction::Disconnect()
 		{
 			PinnedInputComponent->RemoveBinding(ActionBindingHandle2.GetValue());
 		}
+		if (ActionCanceledBindingHandle.IsSet())
+		{
+			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
+		}
 	}
 
 	ActionBindingHandle1.Reset();
 	ActionBindingHandle2.Reset();
+	ActionCanceledBindingHandle.Reset();
 	ConnectedEnhancedInputComponent.Reset();
 	bActionStarted = false;
 }

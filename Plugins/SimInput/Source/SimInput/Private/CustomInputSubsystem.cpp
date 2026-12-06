@@ -1,4 +1,5 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #include "CustomInputSubsystem.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -26,7 +27,6 @@ void UCustomInputSubsystem::GetPlayerMappableActionMappingsAndCategories(TArray<
             continue;
 
         // Check if any action mapping in the IMC is player-mappable
-        bool bIsPlayerMappable = false;
         const TArray<FEnhancedActionKeyMapping>& Mappings = IMC->GetMappings();
         for (const FEnhancedActionKeyMapping& Mapping : Mappings)
         {
@@ -48,15 +48,15 @@ void UCustomInputSubsystem::RegisterUserSettings()
     TArray<FString> ModuleNames;
     GetAllIMCAssets(IMCAssets, ModuleNames);
 
-    // Ensure we have valid data
-    if (IMCAssets.Num() == 0 || ModuleNames.Num() == 0 || IMCAssets.Num() != ModuleNames.Num())
+    // Ensure we have valid data. GetAllIMCAssets appends IMCs and module names in
+    // lockstep, so the arrays cannot mismatch.
+    if (IMCAssets.Num() == 0)
     {
-        UE_LOG(LogTemp, Warning, TEXT("No IMC assets found or arrays mismatch."));
+        UE_LOG(LogTemp, Warning, TEXT("No IMC assets found."));
         return;
     }
 
     // Get the Enhanced Input User Settings (assuming it's tied to the local player)
-    //UEnhancedInputUserSettings* UserSettings = GetEnhancedInputUserSettings();
     if (!UserSettings)
     {
         UE_LOG(LogTemp, Error, TEXT("Failed to get Enhanced Input User Settings."));
@@ -114,25 +114,10 @@ void UCustomInputSubsystem::GetAllIMCAssets(TArray<UInputMappingContext*>& OutIM
         {
             OutIMCs.Add(IMC);
 
-            // Determine the module (approximation based on path)
-            FString AssetPath = Asset.PackageName.ToString();
-            FString ModuleName = "Unknown";
-
-            if (AssetPath.StartsWith("/Engine"))
-            {
-                ModuleName = "Engine";
-            }
-            else if (AssetPath.StartsWith("/Game"))
-            {
-                ModuleName = "Project";
-            }
-            else if (AssetPath.Contains("/Plugins"))
-            {
-                ModuleName = AssetPath.Mid(AssetPath.Find("/Plugins") + 8);
-                ModuleName = ModuleName.Left(ModuleName.Find("/"));
-            }
-
-            OutModuleNames.Add(ModuleName);
+            // The filter above restricts results to /Game, so every discovered
+            // asset is project content; the /Engine and /Plugins branches that
+            // used to live here were unreachable (review M3).
+            OutModuleNames.Add(TEXT("Project"));
         }
     }
 }

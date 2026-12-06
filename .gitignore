@@ -6,7 +6,7 @@ Intermediate/*
 Build/*
 Saved/*
 DerivedDataCache/*
-*.-uproject.DotSettings.user
+*.uproject.DotSettings.user
 
 # ===== IDE / editor generated files =====
 .vs/

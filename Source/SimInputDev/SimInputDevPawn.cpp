@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "SimInputDevPawn.h"
 
 void ASimInputDevPawn::SetAdvertisedContexts(TArray<UInputMappingContext*> InContexts)

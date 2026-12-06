@@ -18,46 +18,6 @@
 		{
 			"Name": "EnhancedInput",
 			"Enabled": true
-		},
-		{
-			"Name": "MCPClientToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "ModelContextProtocol",
-			"Enabled": true
-		},
-		{
-			"Name": "AllToolsets",
-			"Enabled": true
-		},
-		{
-			"Name": "AutomationTestToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "ConfigSettingsToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "ControlFlows",
-			"Enabled": true
-		},
-		{
-			"Name": "EditorToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "GameFeaturesToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "GameplayTagsToolset",
-			"Enabled": true
-		},
-		{
-			"Name": "RawInput",
-			"Enabled": true
 		}
 	]
 }

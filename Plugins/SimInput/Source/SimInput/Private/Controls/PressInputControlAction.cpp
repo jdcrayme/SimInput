@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Controls/PressInputControlAction.h"
 
 #include "EnhancedInputComponent.h"
@@ -34,6 +37,19 @@ void FPressInputControlAction::Connect(TWeakObjectPtr<UEnhancedInputComponent> E
 			bActionStarted = false;
 			Callback(false);
 		});
+
+	// A canceled press (chord broken mid-hold, hold trigger released before its
+	// threshold, ...) never fires Completed. Report the release here so a
+	// consumer is not left thinking the control is still held down.
+	ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
+		[this, Callback](const FInputActionValue& Value)
+		{
+			if (bActionStarted)
+			{
+				bActionStarted = false;
+				Callback(false);
+			}
+		});
 }
 
 void FPressInputControlAction::Disconnect()
@@ -48,10 +64,15 @@ void FPressInputControlAction::Disconnect()
 		{
 			PinnedInputComponent->RemoveBinding(ActionBindingHandle2.GetValue());
 		}
+		if (ActionCanceledBindingHandle.IsSet())
+		{
+			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
+		}
 	}
 
 	ActionBindingHandle1.Reset();
 	ActionBindingHandle2.Reset();
+	ActionCanceledBindingHandle.Reset();
 	ConnectedEnhancedInputComponent.Reset();
 	bActionStarted = false;
 }

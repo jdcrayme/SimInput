@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "SimInputDevMappings.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"

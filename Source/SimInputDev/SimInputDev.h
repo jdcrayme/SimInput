@@ -1,4 +1,5 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #pragma once
 

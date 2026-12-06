@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Controls/DualInputControlAxisWithDetents.h"
 
 #include "EnhancedInputComponent.h"
@@ -6,6 +9,7 @@ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComp
 {
 	if (Detents.Num() < 2)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("FDualInputControlAxisWithDetents needs at least two detents (found %d); using MinValue..MaxValue instead."), Detents.Num());
 		Detents = { MinValue, MaxValue };
 	}
 	Detents.Sort();
@@ -25,7 +29,6 @@ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComp
 			[this, Callback](const FInputActionValue& Value)
 			{
 				AxisValue = Value.Get<float>();
-				LastAxisValue = AxisValue;
 				FinalValue = FMath::Clamp(AxisValue, MinValue, MaxValue);
 				Callback(FinalValue);
 			});
@@ -86,6 +89,14 @@ void FDualInputControlAxisWithDetents::Connect(TWeakObjectPtr<UEnhancedInputComp
 			{
 				bActionProcessed = false;
 			});
+
+		// Canceled presses never fire Completed; rearm so the next real press
+		// can step again.
+		ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled,
+			[this](const FInputActionValue& Value)
+			{
+				bActionProcessed = false;
+			});
 	}
 }
 
@@ -105,11 +116,16 @@ void FDualInputControlAxisWithDetents::Disconnect()
 		{
 			PinnedInputComponent->RemoveBinding(ActionCompletedBindingHandle.GetValue());
 		}
+		if (ActionCanceledBindingHandle.IsSet())
+		{
+			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
+		}
 	}
 
 	AxisBindingHandle.Reset();
 	ActionBindingHandle.Reset();
 	ActionCompletedBindingHandle.Reset();
+	ActionCanceledBindingHandle.Reset();
 	ConnectedEnhancedInputComponent.Reset();
 	bActionProcessed = false;
 }

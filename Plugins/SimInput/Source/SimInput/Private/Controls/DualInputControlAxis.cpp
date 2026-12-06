@@ -1,6 +1,15 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #include "Controls/DualInputControlAxis.h"
 
 #include "EnhancedInputComponent.h"
+
+namespace
+{
+	// A single hitched frame must not slew the value by seconds' worth of travel.
+	constexpr double MaxSlewDeltaSeconds = 0.25;
+}
 
 void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> EnhancedInputComponent, TFunction<void(float)> Callback)
 {
@@ -19,7 +28,6 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
 			[this, Callback](const FInputActionValue& Value)
 			{
 				AxisValue = Value.Get<float>();
-				LastAxisValue = AxisValue;
 				FinalValue = FMath::Clamp(AxisValue, MinValue, MaxValue);
 				Callback(FinalValue);
 			});
@@ -34,7 +42,7 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
 				double DeltaSeconds = 0.0;
 				if (LastActionTime >= 0.0)
 				{
-					DeltaSeconds = CurrentTime - LastActionTime;
+					DeltaSeconds = FMath::Min(CurrentTime - LastActionTime, MaxSlewDeltaSeconds);
 				}
 				LastActionTime = CurrentTime;
 
@@ -46,6 +54,16 @@ void FDualInputControlAxis::Connect(TWeakObjectPtr<UEnhancedInputComponent> Enha
 				}
 				Callback(FinalValue);
 			});
+
+		// The integrator resets whenever the press ends (Completed, or Canceled for
+		// triggers that can cancel mid-press). Without this, the first Triggered of
+		// the next press ingests the whole gap between presses as one giant step.
+		auto ResetSlewIntegrator = [this](const FInputActionValue&)
+		{
+			LastActionTime = -1.0;
+		};
+		ActionCompletedBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Completed, ResetSlewIntegrator);
+		ActionCanceledBindingHandle = PinnedInputComponent->BindActionValueLambda(InputAction, ETriggerEvent::Canceled, ResetSlewIntegrator);
 	}
 }
 
@@ -61,10 +79,20 @@ void FDualInputControlAxis::Disconnect()
 		{
 			PinnedInputComponent->RemoveBinding(ActionBindingHandle.GetValue());
 		}
+		if (ActionCompletedBindingHandle.IsSet())
+		{
+			PinnedInputComponent->RemoveBinding(ActionCompletedBindingHandle.GetValue());
+		}
+		if (ActionCanceledBindingHandle.IsSet())
+		{
+			PinnedInputComponent->RemoveBinding(ActionCanceledBindingHandle.GetValue());
+		}
 	}
 
 	AxisBindingHandle.Reset();
 	ActionBindingHandle.Reset();
+	ActionCompletedBindingHandle.Reset();
+	ActionCanceledBindingHandle.Reset();
 	ConnectedEnhancedInputComponent.Reset();
 	LastActionTime = -1.0;
 }

@@ -1,4 +1,5 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #pragma once
 

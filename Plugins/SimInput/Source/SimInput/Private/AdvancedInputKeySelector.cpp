@@ -1,4 +1,5 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 #include "AdvancedInputKeySelector.h"
 #include "Engine/Font.h"
@@ -7,7 +8,7 @@
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Slate/SAdvancedInputDisplayWidget.h"
 #include "Internationalization/Internationalization.h"
-#include "Styling/DefaultStyleCache.h"
+#include "Styling/AppStyle.h"
 #include "Styling/UMGCoreStyle.h"
 
 
@@ -15,14 +16,14 @@ UAdvancedInputKeySelector::UAdvancedInputKeySelector(const FObjectInitializer& O
 	: Super(ObjectInitializer)
 {
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		WidgetStyle = UE::Slate::Private::FDefaultStyleCache::GetRuntime().GetButtonStyle();
-	TextStyle = UE::Slate::Private::FDefaultStyleCache::GetRuntime().GetTextBlockStyle();
+		WidgetStyle = FUMGCoreStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
+	TextStyle = FUMGCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
 
 #if WITH_EDITOR 
 	if (IsEditorWidget())
 	{
-		WidgetStyle = UE::Slate::Private::FDefaultStyleCache::GetEditor().GetButtonStyle();
-		TextStyle = UE::Slate::Private::FDefaultStyleCache::GetEditor().GetTextBlockStyle();
+		WidgetStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
+		TextStyle = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
 
 		// The CDO isn't an editor widget and thus won't use the editor style, call post edit change to mark difference from CDO
 		PostEditChange();

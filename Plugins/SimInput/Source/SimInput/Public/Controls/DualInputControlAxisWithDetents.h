@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #include "CoreMinimal.h"
@@ -38,7 +41,7 @@ struct SIMINPUT_API FDualInputControlAxisWithDetents
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Control")
 	float MaxValue = 1.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Control")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Control")
 	float FinalValue = 0.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Input")
@@ -56,10 +59,10 @@ private:
 
 	float AxisValue = 0.0f;
 	float ActionValue = 0.0f;
-	float LastAxisValue = 0.0f;
 	bool bActionProcessed = false;
 
 	TOptional<FInputBindingHandle> AxisBindingHandle;
 	TOptional<FInputBindingHandle> ActionBindingHandle;
 	TOptional<FInputBindingHandle> ActionCompletedBindingHandle;
+	TOptional<FInputBindingHandle> ActionCanceledBindingHandle;
 };

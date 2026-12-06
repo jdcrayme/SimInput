@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #include "CoreMinimal.h"
@@ -20,4 +23,11 @@ public:
 private:
 	UPROPERTY()
 	TArray<TObjectPtr<UInputMappingContext>> AdvertisedContexts;
+};
+
+/** Dev-host pawn that relies on the interface's default implementation. */
+UCLASS()
+class ASimInputDevBarePawn : public APawn, public IInputUserPawnInterface
+{
+	GENERATED_BODY()
 };

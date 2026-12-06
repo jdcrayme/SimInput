@@ -1,4 +1,5 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright (c) 2025-2026 Joshua Craymer
+// SPDX-License-Identifier: MIT
 
 using UnrealBuildTool;
 
@@ -7,42 +8,18 @@ public class SimInput : ModuleRules
 	public SimInput(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
-		
-		PublicIncludePaths.AddRange(
-			new string[] {
-			});
-				
-		
-		PrivateIncludePaths.AddRange(
-			new string[] {
-			});
-
 
 		PublicDependencyModuleNames.AddRange(
 			new string[] {
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"InputCore", 
-				"EnhancedInput", 
-				"UMG", 
-				"Slate", 
-				"SlateCore",
-                "AssetRegistry"
-			});
-
-
-		PrivateDependencyModuleNames.AddRange(
-			new string[] {
-				"CoreUObject",
-				"Engine",
+				"InputCore",
+				"EnhancedInput",
+				"UMG",
 				"Slate",
 				"SlateCore",
-			});
-
-
-		DynamicallyLoadedModuleNames.AddRange(
-			new string[] {
+				"AssetRegistry"
 			});
 	}
 }
